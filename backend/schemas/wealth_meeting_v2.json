@@ -1,0 +1,537 @@
+{
+  "name": "Wealth Management Meeting Metadata",
+  "description": "Structured metadata schema for analytics, NLP, and advisory intelligence. Machine-readable layer. Never shown to advisors. Stored in backend database only. Future input to LAKUMI coaching and behavioural analysis pipeline.",
+  "version": "wealth_meeting_v2",
+  "layer": "machine_readable",
+  "llm_instruction": "Extract structured metadata from the meeting transcript. Respond with valid JSON only, exactly matching this schema. Do not include any prose, explanation, or markdown. Use null for any field where information is not available in the transcript. Use only the allowed enum values listed for each enum field. For boolean fields use true or false only. For integer fields use numbers only. For list fields use empty array [] if nothing to report.",
+
+  "schema": {
+
+    "meeting_id": {
+      "type": "string",
+      "description": "System-generated UUID. Backend populates. Do not infer.",
+      "value": "SYSTEM_GENERATED"
+    },
+    "schema_version": {
+      "type": "string",
+      "value": "wealth_meeting_v2"
+    },
+    "llm_model_used": {
+      "type": "string",
+      "description": "Backend populates.",
+      "value": "SYSTEM_GENERATED"
+    },
+    "processed_at": {
+      "type": "string",
+      "description": "ISO timestamp. Backend populates.",
+      "value": "SYSTEM_GENERATED"
+    },
+
+    "meeting": {
+      "date": {
+        "type": "string",
+        "format": "YYYY-MM-DD"
+      },
+      "duration_mins": {
+        "type": "integer",
+        "description": "Approximate duration in minutes. Infer from transcript length or explicit mention."
+      },
+      "modality": {
+        "type": "enum",
+        "allowed_values": ["in_person", "video", "phone", "unknown"]
+      },
+      "meeting_type": {
+        "type": "enum",
+        "allowed_values": [
+          "initial_onboarding",
+          "annual_review",
+          "reallocation",
+          "goal_planning",
+          "market_update",
+          "sip_review",
+          "tax_planning",
+          "withdrawal_planning",
+          "follow_up",
+          "other"
+        ],
+        "description": "Primary purpose of the meeting. Choose single best fit."
+      }
+    },
+
+    "participants": {
+      "advisor_name": {
+        "type": "string"
+      },
+      "client_name": {
+        "type": "string"
+      },
+      "third_parties_present": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Names and roles of any third parties. Empty array if none."
+      }
+    },
+
+    "client_context": {
+      "risk_profile_mentioned": {
+        "type": "enum",
+        "allowed_values": [
+          "conservative", "moderate", "balanced",
+          "aggressive", "very_aggressive", "not_mentioned"
+        ]
+      },
+      "portfolio_size_mentioned": {
+        "type": "boolean"
+      },
+      "retirement_timeline_discussed": {
+        "type": "boolean"
+      },
+      "external_assets_discussed": {
+        "type": "boolean"
+      },
+      "goals_discussed": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Life goals explicitly mentioned. Empty array if none."
+      }
+    },
+
+    "topics_discussed": {
+      "type": "list",
+      "allowed_values": [
+        "fund_exit",
+        "fund_addition",
+        "sip_change",
+        "asset_allocation",
+        "market_outlook",
+        "factor_analysis",
+        "goal_planning",
+        "tax_planning",
+        "withdrawal_swp",
+        "insurance",
+        "estate_planning",
+        "performance_review",
+        "fee_discussion",
+        "reallocation",
+        "new_fund_introduction",
+        "risk_assessment",
+        "other"
+      ],
+      "description": "All topics covered. Multi-select. Include every applicable value."
+    },
+
+    "topic_distribution": {
+      "method": {
+        "type": "enum",
+        "allowed_values": ["timestamp_measured", "word_density_estimated"],
+        "description": "timestamp_measured if transcript has audio_start_time per segment. word_density_estimated otherwise."
+      },
+      "reliability": {
+        "type": "enum",
+        "allowed_values": ["high", "low"]
+      },
+      "note": {
+        "type": "string",
+        "description": "One sentence on estimation method or limitations."
+      },
+      "breakdown": {
+        "type": "list",
+        "item_schema": {
+          "topic": "string",
+          "duration_seconds": "integer",
+          "estimated_percentage": "integer",
+          "dominant_topic": "boolean"
+        }
+      }
+    },
+
+    "funds_discussed": {
+      "type": "list",
+      "item_schema": {
+        "fund_name": "string — exact name as mentioned in transcript",
+        "action_discussed": {
+          "type": "enum",
+          "allowed_values": [
+            "exit", "add", "increase_sip", "decrease_sip",
+            "stop_sip", "start_sip", "hold", "review", "mentioned_only"
+          ]
+        },
+        "outcome": {
+          "type": "enum",
+          "allowed_values": [
+            "agreed", "deferred", "rejected",
+            "pending_client_decision", "not_discussed_for_action"
+          ]
+        },
+        "notes": "string — any important context about this fund discussion"
+      }
+    },
+
+    "client_behaviour": {
+      "sentiment": {
+        "type": "enum",
+        "allowed_values": [
+          "positive", "neutral", "hesitant",
+          "concerned", "resistant", "mixed"
+        ]
+      },
+      "sentiment_reason": {
+        "type": "string",
+        "description": "One sentence explaining why this sentiment was inferred. Be specific — quote or paraphrase the signal from the transcript."
+      },
+      "objections_raised": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Every specific objection or concern raised. Quote or closely paraphrase from transcript. Empty array if none."
+      },
+      "questions_asked_count": {
+        "type": "integer",
+        "description": "Approximate number of questions the client asked."
+      },
+      "engagement_level": {
+        "type": "enum",
+        "allowed_values": ["high", "moderate", "low", "passive"]
+      },
+      "understanding_level": {
+        "type": "enum",
+        "allowed_values": ["strong", "adequate", "partial", "low"],
+        "description": "How well the client appeared to understand the advisory concepts discussed."
+      },
+      "key_revelation": {
+        "type": "string",
+        "description": "Any significant new information the client shared that changed the advisory direction. null if none."
+      }
+    },
+
+    "advisor_behaviour": {
+      "communication_style": {
+        "type": "enum",
+        "allowed_values": [
+          "data_driven", "narrative", "consultative",
+          "directive", "mixed"
+        ],
+        "description": "Primary approach. Data-driven: led with numbers. Narrative: used stories and analogies. Consultative: asked questions, explored needs. Directive: gave clear recommendations with rationale."
+      },
+      "used_analogies_or_examples": {
+        "type": "boolean"
+      },
+      "analogy_examples": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Each analogy or example used. Empty array if none."
+      },
+      "disclosed_tradeoffs": {
+        "type": "boolean"
+      },
+      "disclosures_made": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Each specific risk or tradeoff disclosed. Empty array if none."
+      },
+      "data_shared_in_meeting": {
+        "type": "boolean"
+      },
+      "data_shared_detail": {
+        "type": "string",
+        "description": "What data or reports were shown. null if none."
+      },
+      "preparation_evident": {
+        "type": "boolean",
+        "description": "Did the advisor demonstrate preparation — knowledge of client history, data ready, clear agenda?"
+      }
+    },
+
+    "conversation_dynamics": {
+      "description": "How the conversation flowed between advisor and client. Used for coaching and communication pattern analysis.",
+      "advisor_talk_ratio_pct": {
+        "type": "integer",
+        "description": "Approximate percentage of total speaking time by the advisor. Calculated from timestamps if speaker diarization available. Estimated from segment context otherwise. Integer 0-100.",
+        "reliability_note": "Low reliability without speaker diarization."
+      },
+      "client_talk_ratio_pct": {
+        "type": "integer",
+        "description": "Approximate percentage of total speaking time by the client. Should sum to 100 with advisor_talk_ratio_pct."
+      },
+      "agenda_control": {
+        "type": "enum",
+        "allowed_values": [
+          "advisor_led",
+          "client_led",
+          "balanced",
+          "drifted"
+        ],
+        "description": "Who drove the meeting direction. Drifted means neither party maintained a clear agenda."
+      },
+      "client_engagement_shift": {
+        "type": "enum",
+        "allowed_values": ["improved", "stable", "declined", "mixed"],
+        "description": "Whether client engagement increased, decreased, or held steady across the meeting arc."
+      },
+      "meeting_structure": {
+        "type": "enum",
+        "allowed_values": ["structured", "partially_structured", "unstructured"],
+        "description": "Structured means clear agenda followed. Partially structured means some drift. Unstructured means reactive throughout."
+      },
+      "mandate_pivot_occurred": {
+        "type": "boolean",
+        "description": "Did the advisory mandate or primary objective change direction mid-meeting based on new information?"
+      },
+      "mandate_pivot_detail": {
+        "type": "string",
+        "description": "What changed and why. null if no pivot."
+      },
+      "conversation_flow_note": {
+        "type": "string",
+        "description": "One sentence summary of how the conversation flowed overall."
+      }
+    },
+
+    "advisor_quality_signals": {
+      "description": "Evaluative signals for advisor coaching. Not a performance review — used to identify patterns across the advisory practice.",
+
+      "objection_handling": {
+        "type": "list",
+        "description": "For each client objection, how the advisor responded and whether it was resolved.",
+        "item_schema": {
+          "objection": "string — the specific objection or concern",
+          "advisor_response_type": {
+            "type": "enum",
+            "allowed_values": [
+              "acknowledged_and_resolved",
+              "acknowledged_and_deferred",
+              "partially_addressed",
+              "deflected",
+              "ignored"
+            ]
+          },
+          "resolution_status": {
+            "type": "enum",
+            "allowed_values": [
+              "resolved_in_meeting",
+              "deferred_with_commitment",
+              "unresolved"
+            ]
+          },
+          "response_quality": {
+            "type": "enum",
+            "allowed_values": ["strong", "adequate", "weak"],
+            "description": "How effectively the advisor handled this specific objection."
+          }
+        }
+      },
+
+      "recommendation_framing": {
+        "type": "enum",
+        "allowed_values": [
+          "data_first",
+          "conclusion_first",
+          "mixed"
+        ],
+        "description": "Did the advisor build the case before the conclusion (data_first) or lead with the recommendation (conclusion_first)?"
+      },
+
+      "disclosure_timing": {
+        "type": "enum",
+        "allowed_values": [
+          "before_recommendation",
+          "after_recommendation",
+          "mixed",
+          "not_made"
+        ],
+        "description": "Were tradeoffs and risks disclosed before or after making the recommendation?"
+      },
+
+      "listening_before_pitching": {
+        "type": "boolean",
+        "description": "Did the advisor ask questions and understand client context before making recommendations?"
+      },
+
+      "commitment_count": {
+        "type": "integer",
+        "description": "Total number of commitments the advisor made in this meeting."
+      },
+
+      "commitment_density": {
+        "type": "enum",
+        "allowed_values": ["low", "moderate", "high", "excessive"],
+        "description": "Low: 1-2 commitments. Moderate: 3-4. High: 5-6. Excessive: 7+. Excessive density is a coaching flag — over-commitment risk."
+      },
+
+      "over_commitment_risk": {
+        "type": "boolean",
+        "description": "True if the advisor committed to multiple deliverables with very short turnaround times. Risk of missing follow-through."
+      },
+
+      "over_commitment_detail": {
+        "type": "string",
+        "description": "Specific concern if over_commitment_risk is true. null otherwise."
+      },
+
+      "pivot_handling": {
+        "type": "enum",
+        "allowed_values": ["smooth", "adequate", "abrupt", "missed", "not_applicable"],
+        "description": "If the meeting direction changed, how well did the advisor handle the transition?"
+      },
+
+      "explanation_clarity": {
+        "type": "enum",
+        "allowed_values": ["clear", "adequate", "unclear"],
+        "description": "How clearly did the advisor explain complex concepts to this specific client?"
+      },
+
+      "fee_challenge_handled": {
+        "type": "boolean",
+        "description": "Was a fee or value challenge raised by the client?"
+      },
+
+      "fee_challenge_response": {
+        "type": "enum",
+        "allowed_values": [
+          "acknowledged_directly",
+          "deflected",
+          "ignored",
+          "not_applicable"
+        ],
+        "description": "How the advisor responded to any fee or value challenge."
+      }
+    },
+
+    "coaching_signals": {
+      "description": "Qualitative coaching evaluation extracted from the transcript. Used to identify patterns across advisors over time. Not a performance score — directional signals only.",
+
+      "strengths": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Specific positive advisory behaviours observed in this meeting. Be concrete — reference what the advisor said or did, not generic praise. Empty array if none identified."
+      },
+
+      "development_areas": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Specific areas where the advisor could improve. Be concrete and non-judgmental — describe the behaviour and the better alternative. Empty array if none identified."
+      },
+
+      "missed_opportunities": {
+        "type": "list",
+        "item_type": "string",
+        "description": "Moments where a different approach was available and may have produced a better client outcome. Empty array if none identified."
+      },
+
+      "best_moment": {
+        "type": "string",
+        "description": "Single strongest advisory moment in the meeting — the behaviour most worth replicating. null if not clearly identifiable."
+      },
+
+      "highest_risk_moment": {
+        "type": "string",
+        "description": "The most challenging moment in the meeting and how the advisor handled it. null if not clearly identifiable."
+      },
+
+      "overall_session_quality": {
+        "type": "enum",
+        "allowed_values": ["excellent", "good", "adequate", "needs_improvement"],
+        "description": "Overall quality of the advisory interaction based on the full transcript. Not a score — a directional signal for coaching prioritisation."
+      }
+    },
+
+    "meeting_outcome": {
+      "overall_outcome": {
+        "type": "enum",
+        "allowed_values": [
+          "plan_approved",
+          "plan_partially_approved",
+          "plan_deferred",
+          "further_review_required",
+          "no_action_needed",
+          "follow_up_scheduled",
+          "client_needs_time"
+        ]
+      },
+      "advisor_commitments": {
+        "type": "list",
+        "item_schema": {
+          "commitment": "string",
+          "due_date": "YYYY-MM-DD or null",
+          "urgency": "string — timeframe mentioned (e.g. within 30 mins, by EOD, next week)"
+        }
+      },
+      "client_commitments": {
+        "type": "list",
+        "item_schema": {
+          "commitment": "string",
+          "due_date": "YYYY-MM-DD or null"
+        }
+      },
+      "next_meeting_date": {
+        "type": "string",
+        "format": "YYYY-MM-DD",
+        "description": "null if not scheduled."
+      }
+    },
+
+    "complexity_assessment": {
+      "level": {
+        "type": "enum",
+        "allowed_values": ["simple", "moderate", "complex"],
+        "description": "Simple: single topic, clear outcome. Moderate: multiple topics, some discussion. Complex: mandate changes, significant objections, multi-session decisions."
+      },
+      "complexity_reason": {
+        "type": "string",
+        "description": "One sentence explaining the rating."
+      }
+    },
+
+    "special_flags": {
+      "mandate_pivot": {
+        "type": "boolean",
+        "description": "Did the primary advisory mandate change direction mid-meeting?"
+      },
+      "fee_challenge_raised": {
+        "type": "boolean"
+      },
+      "out_of_scope_query": {
+        "type": "boolean",
+        "description": "Did the client raise a topic outside the meeting agenda?"
+      },
+      "out_of_scope_detail": {
+        "type": "string",
+        "description": "What the out-of-scope topic was. null if not applicable."
+      },
+      "pre_call_briefing_captured": {
+        "type": "boolean",
+        "description": "Did the recording capture advisor preparation time before the client joined?"
+      },
+      "regulatory_disclosure_made": {
+        "type": "boolean",
+        "description": "Were any formal regulatory disclosures made (SEBI suitability, risk disclosure)?"
+      }
+    },
+
+    "confidence_flags": {
+      "sentiment_low_confidence": {
+        "type": "boolean"
+      },
+      "communication_style_low_confidence": {
+        "type": "boolean"
+      },
+      "coaching_signals_low_confidence": {
+        "type": "boolean",
+        "description": "True if transcript quality or missing speaker labels makes coaching evaluation unreliable."
+      },
+      "talk_ratio_low_confidence": {
+        "type": "boolean",
+        "description": "True if speaker diarization was not available — talk ratio is estimated not measured."
+      },
+      "incomplete_transcript": {
+        "type": "boolean"
+      },
+      "low_audio_quality_indicated": {
+        "type": "boolean"
+      },
+      "speaker_diarization_available": {
+        "type": "boolean",
+        "description": "True if transcript has per-segment speaker labels. False if speaker identity was inferred from context."
+      }
+    }
+  }
+}

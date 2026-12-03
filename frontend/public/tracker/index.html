@@ -1,0 +1,1201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Tracker · ArmSpace</title>
+<style>
+:root {
+  --font-anthropic-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-anthropic-serif: Georgia, "Times New Roman", serif;
+  --cds-font-size-title: 28px; --cds-font-size-heading: 18px; --cds-font-size-body: 15px; --cds-font-size-caption: 13px;
+  --cds-font-weight-medium: 600;
+  --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 12px; --cds-gap-lg: 20px; --cds-gap-xl: 28px;
+  --cds-pad-xs: 4px; --cds-pad-sm: 8px; --cds-pad-md: 12px; --cds-pad-lg: 16px;
+  --cds-radius: 8px;
+  --cds-dur-slow: 500ms; --cds-ease-out: cubic-bezier(.2,.8,.2,1);
+  --font-anthropic-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-anthropic-serif: "Newsreader Variable", "Iowan Old Style", Georgia, serif;
+  /* ArmSpace palette (frontend/app/globals.css) */
+  --color-bg: #fbfcfd; --color-panel: #ffffff; --color-fg: #16202a; --color-fg-muted: #5d6a78;
+  --color-border-line: #e2e8ee;
+  --color-ok: #2f8a3e; --color-warn: #b7791f; --color-bad: #b03a2e;
+  --cds-chart-grid: #e9eef3; --cds-chart-muted: #9aa6b2;
+  --cds-surface-popover: #ffffff; --cds-border: #cfd8e1; --cds-shadow-popover: 0 10px 28px -14px rgba(22,52,82,.3);
+  --trk-accent: #0b68a0; --trk-accent-wash: #e4f0f8;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #121a21; --color-panel: #19232c; --color-fg: #e5edf4; --color-fg-muted: #a8b6c4;
+    --color-border-line: #2a3642;
+    --color-ok: #86cf5a; --color-warn: #e0a84a; --color-bad: #f0978b;
+    --cds-chart-grid: #212c36; --cds-chart-muted: #5f6e7c;
+    --cds-surface-popover: #1f2a34; --cds-border: #2e3b47; --cds-shadow-popover: 0 10px 28px -14px rgba(0,0,0,.7);
+    --trk-accent: #5cb0e4; --trk-accent-wash: #12283a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+    --color-bg: #121a21; --color-panel: #19232c; --color-fg: #e5edf4; --color-fg-muted: #a8b6c4;
+    --color-border-line: #2a3642;
+    --color-ok: #86cf5a; --color-warn: #e0a84a; --color-bad: #f0978b;
+    --cds-chart-grid: #212c36; --cds-chart-muted: #5f6e7c;
+    --cds-surface-popover: #1f2a34; --cds-border: #2e3b47; --cds-shadow-popover: 0 10px 28px -14px rgba(0,0,0,.7);
+    --trk-accent: #5cb0e4; --trk-accent-wash: #12283a;
+    color-scheme: dark;
+}
+#trk-status.is-bad { color: var(--color-bad); font-weight: 600; }
+.trk-bar button:hover, .trk-bar label.btn:hover { border-color: var(--trk-accent); color: var(--trk-accent); }
+.adv-tab.is-on { background: var(--trk-accent) !important; border-color: var(--trk-accent) !important; color: #fff !important; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-anthropic-sans); }
+.trk-wrap { max-width: 1200px; margin: 0 auto; padding: 20px 16px 60px; }
+.trk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 20px;
+  background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius);
+  font-size: 13px; color: var(--color-fg-muted); }
+.trk-bar .sp { flex: 1; }
+.trk-bar button, .trk-bar label.btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--color-border-line); background: transparent; color: var(--color-fg); }
+.trk-bar label.btn input { display: none; }
+.dash-select { appearance: auto; }
+.dash-skeleton { opacity: .5; }
+</style>
+<script>
+(function () {
+  function sync() {
+    var t = null;
+    try { t = window.parent.document.documentElement.dataset.theme || null; } catch (e) {}
+    if (!t) { try { t = localStorage.getItem('theme'); } catch (e) {} }
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+    else delete document.documentElement.dataset.theme;
+  }
+  sync();
+  try {
+    new MutationObserver(sync).observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+<div class="trk-wrap">
+<script>
+// ---------------------------------------------------------------------------
+// ArmSpace runtime for the Client Tracker (from the standalone Client-Tracker project).
+// The dashboard code (below) was written for Claude's dashboard runtime, which
+// provides `dash` (calculations + drawing) and `claude.use('db')` (saving).
+// This file provides small versions of both. The signed-in user's tracker is
+// loaded from GET /api/tracker and every change is saved with PUT /api/tracker
+// (backend/tracker.py): each user only ever sees their own data.
+// ---------------------------------------------------------------------------
+(function () {
+  // ArmSpace: the signed-in user's own tracker lives on the server (GET/PUT /api/tracker).
+  var rev = 0, saveTimer = 0, saving = false, pending = false;
+  var COLLECTIONS = ['clients', 'details', 'interactions', 'meetings', 'reminders', 'references'];
+  // Database collection name used by the dashboard code -> local dataset name
+  var DB_TO_SET = { clients: 'details', interactions: 'interactions', meetings: 'meetings', reminders: 'reminders', references: 'references' };
+
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  var store = {};
+  function fill() { COLLECTIONS.forEach(function (c) { if (!Array.isArray(store[c])) store[c] = []; }); }
+  fill();
+  function status(text, bad) {
+    var el = document.getElementById('trk-status');
+    if (el) { el.textContent = text; el.classList.toggle('is-bad', !!bad); }
+  }
+  function stamp() { return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  function load() {
+    return fetch('/api/tracker', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+      if (r.status === 401) throw new Error('Please sign in to ArmSpace again.');
+      if (r.status === 403) throw new Error("The Client Tracker is only for Relationship Managers.");
+      if (!r.ok) throw new Error('Could not load your tracker (' + r.status + ').');
+      return r.json();
+    }).then(function (res) { store = res.data || {}; rev = res.rev || 0; fill(); });
+  }
+  // Saves the whole tracker, at most one request at a time; changes made meanwhile are saved right after.
+  function flush() {
+    if (saving) { pending = true; return; }
+    saving = true; pending = false; status('Saving…');
+    fetch('/api/tracker', {
+      method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: store, rev: rev }),
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        if (r.status === 409 && body.current) {  // changed in another tab or device: take theirs, don't overwrite
+          store = body.current.data || {}; rev = body.current.rev || 0; fill(); pending = false; renderAll();
+          status('Updated from another tab or device · your last change was not saved, please redo it', true);
+          return;
+        }
+        if (!r.ok) throw new Error(body.detail || ('Save failed (' + r.status + ')'));
+        rev = body.rev; status('All changes saved to your ArmSpace account · ' + stamp());
+      });
+    }).catch(function (e) {
+      status('Not saved: ' + e.message + ' · use "Download backup" so nothing is lost', true);
+    }).then(function () { saving = false; if (pending) flush(); });
+  }
+  function save() { clearTimeout(saveTimer); status('Saving…'); saveTimer = setTimeout(flush, 400); }
+  window.addEventListener('beforeunload', function (e) { if (saving || pending || saveTimer) { flush(); } });
+
+
+  // ---- Tiny stand-in for the three d3 helpers the page uses (works offline) --
+  var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var DAY = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  window.d3 = window.d3 || {
+    sum: function (a, f) { return a.reduce(function (s, x) { var v = Number(f ? f(x) : x); return s + (isNaN(v) ? 0 : v); }, 0); },
+    max: function (a, f) { var m; a.forEach(function (x) { var v = f ? f(x) : x; if (v != null && (m === undefined || v > m)) m = v; }); return m; },
+    utcFormat: function (fmt) {
+      return function (d) {
+        return fmt.replace(/%([dbaY])/g, function (_, k) {
+          return k === 'd' ? String(d.getUTCDate()).padStart(2, '0') : k === 'b' ? MON[d.getUTCMonth()]
+            : k === 'a' ? DAY[d.getUTCDay()] : String(d.getUTCFullYear());
+        });
+      };
+    },
+  };
+
+  // ---- dash: calculations, data and drawing -------------------------------
+  var calcs = {}, draws = {}, onDataFns = [], cache = {}, started = false;
+
+  function get(id) {
+    if (cache[id]) return cache[id];
+    if (COLLECTIONS.indexOf(id) >= 0) return (cache[id] = { status: 'ok', data: store[id] });
+    var c = calcs[id];
+    if (!c) return { status: 'error', data: null };
+    try {
+      var inputs = (c.inputs || []).map(function (i) { return get(i).data || []; });
+      cache[id] = { status: 'ok', data: c.fn.apply(null, inputs) };
+    } catch (e) { console.error('calc ' + id, e); cache[id] = { status: 'error', data: null }; }
+    return cache[id];
+  }
+  function runDraw(name) {
+    var fn = draws[name]; if (!fn) return;
+    document.querySelectorAll('[data-draw="' + name + '"]').forEach(function (el) {
+      try { fn(el); } catch (e) { console.error('draw ' + name, e); }
+    });
+  }
+  function renderAll() {
+    cache = {};
+    Object.keys(draws).forEach(runDraw);
+    onDataFns.forEach(function (f) { try { f(); } catch (e) { console.error(e); } });
+  }
+
+  window.dash = {
+    calc: function (id, opts) { calcs[id] = opts; },
+    data: get,
+    onData: function (fn) { onDataFns.push(fn); },
+    draw: function (name, fn) {
+      if (typeof fn === 'function') { draws[name] = fn; if (started) runDraw(name); }
+      else runDraw(name);
+    },
+  };
+
+  // ---- claude.use('db') / claude.use('user'): local saving ----------------
+  function randomId() { return Math.random().toString(36).slice(2, 12) + Date.now().toString(36); }
+  function locate(path) {
+    var parts = String(path).split('/').filter(Boolean);
+    var i = parts.indexOf('advisor');
+    var coll = parts[i + 1], id = parts[i + 2];
+    var set = DB_TO_SET[coll];
+    if (!set) throw new Error('Unknown collection: ' + coll);
+    return { set: set, id: id };
+  }
+  function changed() { save(); renderAll(); }
+  var db = {
+    collection: function (path) {
+      var loc = locate(path);
+      return {
+        add: function (obj) {
+          var row = Object.assign({}, clone(obj), { id: randomId() });
+          store[loc.set].push(row); changed(); return Promise.resolve({ id: row.id });
+        },
+      };
+    },
+    doc: function (path) {
+      var loc = locate(path);
+      var find = function () { return store[loc.set].findIndex(function (r) { return r.id === loc.id; }); };
+      return {
+        set: function (obj) {
+          var row = Object.assign({}, clone(obj), { id: loc.id }); var i = find();
+          if (i >= 0) store[loc.set][i] = row; else store[loc.set].push(row);
+          changed(); return Promise.resolve();
+        },
+        update: function (obj) {
+          var i = find();
+          if (i < 0) return Promise.reject(new Error('Not found'));
+          store[loc.set][i] = Object.assign({}, store[loc.set][i], clone(obj)); changed(); return Promise.resolve();
+        },
+        delete: function () {
+          var i = find(); if (i >= 0) store[loc.set].splice(i, 1); changed(); return Promise.resolve();
+        },
+      };
+    },
+  };
+  var user = { id: function () { return Promise.resolve('me'); } };  // the server knows who is signed in
+  window.claude = { use: function (name) { return Promise.resolve(name === 'db' ? db : name === 'user' ? user : null); } };
+
+  // ---- Toolbar: backup, restore, CSV, reset --------------------------------
+  function download(name, text, type) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: type }));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function csvCell(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+
+  window.__trackerStart = function () {
+    var on = function (id, ev, fn) { var el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
+    on('trk-backup', 'click', function () {
+      download('client-tracker-backup-' + today() + '.json', JSON.stringify(Object.assign({}, store, { exportedAt: today() }), null, 1), 'application/json');
+    });
+    on('trk-restore', 'change', function (e) {
+      var f = e.target.files && e.target.files[0]; if (!f) return;
+      f.text().then(function (t) {
+        var d = JSON.parse(t);
+        if (!Array.isArray(d.clients)) throw new Error('bad file');
+        if (!confirm('Replace your tracker in ArmSpace with this backup? Download a backup first if unsure.')) return;
+        store = d; COLLECTIONS.forEach(function (c) { if (!Array.isArray(store[c])) store[c] = []; });
+        changed();
+      }).catch(function () { alert('That file is not a tracker backup.'); });
+      e.target.value = '';
+    });
+    on('trk-csv', 'click', function () {
+      var rows = (get('book').data || []);
+      var cols = ['client', 'mobile', 'stage', 'priority', 'aum', 'sip', 'addSip', 'lastConnect', 'lastMode', 'lastDiscussion', 'nextStep', 'nextFollow', 'followStatus', 'lastReview', 'nextReview', 'reviewStatus'];
+      var text = cols.join(',') + '\n' + rows.map(function (r) { return cols.map(function (c) { return csvCell(r[c]); }).join(','); }).join('\n');
+      download('client-tracker-' + today() + '.csv', '﻿' + text, 'text/csv');
+    });
+    on('trk-reset', 'click', function () {
+      status('Loading…');
+      load().then(function () { renderAll(); status('Up to date · ' + stamp()); })
+        .catch(function (e) { status(e.message, true); });
+    });
+    status('Loading your tracker…');
+    load().then(function () {
+      started = true; renderAll();
+      var n = (store.clients || []).length;
+      status(n ? 'Saved in your ArmSpace account · ' + n + ' clients'
+               : 'Your tracker is empty · use "Restore backup" to bring in an export (tracker-data.json)');
+    }).catch(function (e) { status(e.message, true); });
+  };
+})();
+
+</script>
+<div class="trk-bar">
+  <span id="trk-status">Loading your tracker…</span>
+  <span class="sp"></span>
+  <button id="trk-backup" title="Download all your data as a JSON file">Download backup</button>
+  <label class="btn" title="Load a backup JSON file">Restore backup<input type="file" id="trk-restore" accept=".json,application/json"></label>
+  <button id="trk-csv" title="Download the client list with status as CSV (opens in Excel)">Export clients CSV</button>
+  <button id="trk-reset" title="Load the latest saved version from ArmSpace">Reload</button>
+</div>
+<meta name="dash-one-writer">
+<style>
+.adv { display: flex; flex-direction: column; gap: var(--cds-gap-xl); font-family: var(--font-anthropic-sans); color: var(--color-fg); }
+.adv-head h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0 0 var(--cds-gap-xs); }
+.adv-take { margin: 0; color: var(--color-fg-muted); font-size: var(--cds-font-size-body); }
+.adv-take b { color: var(--color-fg); font-variant-numeric: tabular-nums; }
+.adv-h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0 0 var(--cds-gap-sm); }
+.adv-sub { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); margin: 0 0 var(--cds-gap-md); }
+.adv-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-md); }
+.adv-tile { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: flex; flex-direction: column; gap: var(--cds-gap-xs); position: relative; overflow: hidden; }
+.adv-tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--cds-chart-muted); }
+.adv-tile.is-bad::before { background: var(--color-bad); }
+.adv-tile.is-warn::before { background: var(--color-warn); }
+.adv-tile.is-ok::before { background: var(--color-ok); }
+.adv-tile .lbl { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-tile .val { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.adv-tile .note { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--cds-gap-md); }
+.adv-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+.adv-bars { display: flex; flex-direction: column; gap: var(--cds-gap-sm); position: relative; min-height: 150px; }
+.adv-bar { display: grid; grid-template-columns: 110px 1fr 40px; align-items: center; gap: var(--cds-gap-sm); font-size: var(--cds-font-size-caption); cursor: default; }
+.adv-bar .track { height: 18px; background: var(--cds-chart-grid); border-radius: 4px; overflow: hidden; }
+.adv-bar .fill { height: 100%; border-radius: 4px; width: 0; }
+@media (prefers-reduced-motion: no-preference) { .adv-bar .fill { transition: width var(--cds-dur-slow) var(--cds-ease-out); } }
+.adv-bar .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: var(--cds-font-weight-medium); }
+.adv-tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-xs) var(--cds-pad-sm); font-size: var(--cds-font-size-caption); white-space: nowrap; z-index: 5; }
+.adv-tabs { display: flex; gap: var(--cds-gap-xs); margin-bottom: var(--cds-gap-md); flex-wrap: wrap; }
+.adv-tab { border: 1px solid var(--color-border-line); background: transparent; color: var(--color-fg); border-radius: 999px; padding: 6px 14px; font: inherit; font-size: var(--cds-font-size-caption); cursor: pointer; }
+.adv-tab.is-on { background: var(--color-fg); color: var(--color-bg); border-color: var(--color-fg); }
+.adv-panel.is-off { display: none; }
+.adv-scroll { overflow-x: auto; }
+.adv-table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+.adv-table th { text-align: left; font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); padding: 8px 10px; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.adv-table td { padding: 8px 10px; border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+.adv-table td.wrap { min-width: 200px; max-width: 360px; }
+.adv-table td.nowrap { white-space: nowrap; }
+.adv-table tbody tr { cursor: pointer; }
+.adv-table tbody tr:hover td { background: var(--color-bg); }
+.adv-table .num { text-align: right; }
+.adv-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: var(--cds-font-weight-medium); white-space: nowrap; border: 1px solid currentColor; }
+.adv-pill.s-bad { color: var(--color-bad); }
+.adv-pill.s-warn { color: var(--color-warn); }
+.adv-pill.s-ok { color: var(--color-ok); }
+.adv-pill.s-muted { color: var(--color-fg-muted); }
+.adv-empty { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); padding: var(--cds-pad-md) 0; }
+.adv-filters { display: flex; flex-wrap: wrap; gap: var(--cds-gap-sm); margin-bottom: var(--cds-gap-md); }
+.adv-input, .adv-area { font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 7px 10px; min-width: 0; box-sizing: border-box; }
+.adv-area { width: 100%; min-height: 70px; resize: vertical; }
+.adv-search { flex: 1 1 200px; }
+.adv-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-sm) var(--cds-gap-md); }
+.adv-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-form .full { grid-column: 1 / -1; }
+.adv-form .adv-input { width: 100%; }
+.adv-btn { font: inherit; font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); border-radius: var(--cds-radius); padding: 8px 14px; cursor: pointer; border: 1px solid var(--color-fg); background: var(--color-fg); color: var(--color-bg); }
+.adv-btn.ghost { background: transparent; color: var(--color-fg); border-color: var(--color-border-line); }
+.adv-btn.small { padding: 4px 10px; }
+.adv-btn:disabled { opacity: .5; cursor: default; }
+.adv-row { display: flex; flex-wrap: wrap; gap: var(--cds-gap-sm); align-items: center; }
+.adv-msg { font-size: var(--cds-font-size-caption); }
+.adv-msg.ok { color: var(--color-ok); }
+.adv-msg.bad { color: var(--color-bad); }
+.adv-client-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--cds-gap-md); margin: var(--cds-gap-md) 0; }
+.adv-kv .k { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-kv .v { font-size: var(--cds-font-size-body); font-variant-numeric: tabular-nums; }
+.adv-cname { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-heading); margin: 0; }
+.adv-hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--cds-gap-sm); }
+.adv-hist li { border-left: 3px solid var(--color-border-line); padding: 4px 0 4px 12px; font-size: var(--cds-font-size-caption); }
+.adv-hist .meta { color: var(--color-fg-muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.adv-hist .txt { margin-top: 2px; white-space: pre-wrap; }
+.adv-sep { border: 0; border-top: 1px solid var(--color-border-line); margin: var(--cds-gap-lg) 0; }
+.adv-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--cds-gap-xl); }
+.adv-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.adv-off { display: none; }
+.adv-meet-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--cds-gap-sm); }
+.adv-meet { display: grid; grid-template-columns: 74px 1fr; gap: var(--cds-gap-md); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-md); background: var(--color-bg); }
+.adv-meet .when { text-align: center; border-right: 1px solid var(--color-border-line); padding-right: var(--cds-gap-md); }
+.adv-meet .day { font-family: var(--font-anthropic-serif); font-size: var(--cds-font-size-title); line-height: 1; font-variant-numeric: tabular-nums; }
+.adv-meet .mon, .adv-meet .tm { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-meet .who { font-weight: var(--cds-font-weight-medium); cursor: pointer; }
+.adv-meet .who:hover { text-decoration: underline; }
+.adv-meet .tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.adv-meet .agenda { font-size: var(--cds-font-size-caption); white-space: pre-wrap; margin-top: 4px; }
+.adv-meet .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--cds-gap-sm); }
+.adv-meet.is-today { border-color: var(--color-warn); }
+@media print { .adv-panel.is-off { display: block; } .adv-tabs, .adv-noprint { display: none; } }
+</style>
+
+<div class="adv" id="adv">
+  <header class="adv-head" id="overview">
+    <h1>Client Follow-up &amp; Review Tracker</h1>
+    <p class="adv-take" id="take-busy"><b data-draw="kpi" data-source="kpis" data-field="overdue" data-row="0" class="dash-skeleton">—</b> follow-ups are overdue, <b data-draw="kpi" data-source="kpis" data-field="dueToday" data-row="0" class="dash-skeleton">—</b> are due today, and <b data-draw="kpi" data-source="kpis" data-field="reviewOverdue" data-row="0" class="dash-skeleton">—</b> quarterly reviews are past due.</p>
+    <p class="adv-take" id="take-empty" hidden>No conversations logged yet. Pick a client in the Client card below to log your first call and set their last review date.</p>
+  </header>
+
+  <section id="meetings">
+    <h2 class="adv-h2">Upcoming meetings &amp; reminders</h2>
+    <div class="adv-tiles">
+      <div class="adv-tile is-warn" id="tile-meet-today"><span class="lbl">Meetings today</span><span class="val" data-draw="kpi" data-source="kpis" data-field="meetToday" data-row="0">—</span><span class="note">Prepare the agenda</span></div>
+      <div class="adv-tile is-ok" id="tile-meet-week"><span class="lbl">Next 7 days</span><span class="val" data-draw="kpi" data-source="kpis" data-field="meetWeek" data-row="0">—</span><span class="note">Including today</span></div>
+      <div class="adv-tile" id="tile-meet-all"><span class="lbl">All upcoming</span><span class="val" data-draw="kpi" data-source="kpis" data-field="meetUpcoming" data-row="0">—</span><span class="note">Scheduled, not yet done</span></div>
+      <div class="adv-tile is-bad" id="tile-meet-open"><span class="lbl">Past, not closed</span><span class="val" data-draw="kpi" data-source="kpis" data-field="meetPastOpen" data-row="0">—</span><span class="note">Mark done or cancel</span></div>
+      <div class="adv-tile is-warn" id="tile-rem-due"><span class="lbl">Reminders &amp; follow-ups, 30 days</span><span class="val" data-draw="kpi" data-source="kpis" data-field="remDue" data-row="0">—</span><span class="note">Tasks coming up</span></div>
+      <div class="adv-tile is-bad" id="tile-rem-over"><span class="lbl">Reminders overdue</span><span class="val" data-draw="kpi" data-source="kpis" data-field="remOverdue" data-row="0">—</span><span class="note">Date has passed</span></div>
+    </div>
+  </section>
+
+  <section class="adv-grid2" id="meeting-area">
+    <div class="adv-card" id="meeting-list">
+      <h2 class="adv-h2">Meetings &amp; agenda</h2>
+      <p class="adv-sub">Next scheduled meetings, soonest first. Click a name to open the client card.</p>
+      <ul class="adv-meet-list" data-draw="meetings" data-source="upcoming"></ul>
+    </div>
+    <div class="adv-card" id="reminder-list">
+      <h2 class="adv-h2">Reminders</h2>
+      <p class="adv-sub">Reminders and follow-up calls from your conversation notes due in the next 30 days, plus any overdue. Later ones stay saved and show up here once they are 30 days away.</p>
+      <ul class="adv-meet-list" data-draw="reminders" data-source="openReminders"></ul>
+    </div>
+  </section>
+
+  <section id="today">
+    <h2 class="adv-h2">Follow-ups</h2>
+    <div class="adv-tiles">
+      <div class="adv-tile is-bad" id="tile-overdue"><span class="lbl">Overdue</span><span class="val" data-draw="kpi" data-source="kpis" data-field="overdue" data-row="0">—</span><span class="note">Follow-up date has passed</span></div>
+      <div class="adv-tile is-warn" id="tile-today"><span class="lbl">Due today</span><span class="val" data-draw="kpi" data-source="kpis" data-field="dueToday" data-row="0">—</span><span class="note">Call these today</span></div>
+      <div class="adv-tile is-warn" id="tile-week"><span class="lbl">Due in next 7 days</span><span class="val" data-draw="kpi" data-source="kpis" data-field="dueWeek" data-row="0">—</span><span class="note">Plan this week</span></div>
+      <div class="adv-tile" id="tile-nocontact"><span class="lbl">Not yet contacted</span><span class="val" data-draw="kpi" data-source="kpis" data-field="notContacted" data-row="0">—</span><span class="note">No conversation logged</span></div>
+    </div>
+  </section>
+
+  <section id="reviews">
+    <h2 class="adv-h2">Quarterly portfolio reviews</h2>
+    <div class="adv-tiles">
+      <div class="adv-tile is-bad" id="tile-rev-over"><span class="lbl">Review overdue</span><span class="val" data-draw="kpi" data-source="kpis" data-field="reviewOverdue" data-row="0">—</span><span class="note">More than 3 months since last review</span></div>
+      <div class="adv-tile is-warn" id="tile-rev-soon"><span class="lbl">Due in next 7 days</span><span class="val" data-draw="kpi" data-source="kpis" data-field="reviewSoon" data-row="0">—</span><span class="note">Book the meeting</span></div>
+      <div class="adv-tile is-ok" id="tile-rev-ok"><span class="lbl">On track</span><span class="val" data-draw="kpi" data-source="kpis" data-field="reviewOk" data-row="0">—</span><span class="note">Reviewed this quarter</span></div>
+      <div class="adv-tile" id="tile-rev-none"><span class="lbl">No review date yet</span><span class="val" data-draw="kpi" data-source="kpis" data-field="reviewNone" data-row="0">—</span><span class="note">Add last review date</span></div>
+    </div>
+  </section>
+
+  <section id="book">
+    <h2 class="adv-h2">Book size</h2>
+    <div class="adv-tiles">
+      <div class="adv-tile is-ok" id="tile-clients"><span class="lbl">Clients</span><span class="val" data-draw="kpi" data-source="kpis" data-field="clients" data-row="0">—</span><span class="note">Existing clients</span></div>
+      <div class="adv-tile is-ok" id="tile-aum"><span class="lbl">Current AUM</span><span class="val" data-draw="kpi" data-source="kpis" data-field="aum" data-row="0" data-fmt="inr">—</span><span class="note">Sum of AUM entered</span></div>
+      <div class="adv-tile is-ok" id="tile-sip"><span class="lbl">Current SIP / month</span><span class="val" data-draw="kpi" data-source="kpis" data-field="sip" data-row="0" data-fmt="inr">—</span><span class="note">Running SIPs</span></div>
+      <div class="adv-tile is-warn" id="tile-addsip"><span class="lbl">Additional SIP / month</span><span class="val" data-draw="kpi" data-source="kpis" data-field="addSip" data-row="0" data-fmt="inr">—</span><span class="note">Top-ups pitched or agreed</span></div>
+    </div>
+  </section>
+
+  <section id="references">
+    <h2 class="adv-h2">References</h2>
+    <div class="adv-tiles">
+      <div class="adv-tile is-ok" id="tile-ref-clients"><span class="lbl">Clients who referred</span><span class="val" data-draw="kpi" data-source="kpis" data-field="refClients" data-row="0">—</span><span class="note">Gave or promised a reference</span></div>
+      <div class="adv-tile is-ok" id="tile-ref-recv"><span class="lbl">References received</span><span class="val" data-draw="kpi" data-source="kpis" data-field="refReceived" data-row="0">—</span><span class="note">Names shared with you</span></div>
+      <div class="adv-tile is-ok" id="tile-ref-conv"><span class="lbl">Converted to clients</span><span class="val" data-draw="kpi" data-source="kpis" data-field="refConverted" data-row="0">—</span><span class="note">Started investing</span></div>
+      <div class="adv-tile is-warn" id="tile-ref-prom"><span class="lbl">Promised, pending</span><span class="val" data-draw="kpi" data-source="kpis" data-field="refPromised" data-row="0">—</span><span class="note">Follow up on these</span></div>
+    </div>
+    <div class="adv-card" id="ref-table" style="margin-top: var(--cds-gap-md)">
+      <h3 class="adv-h2">References by client</h3>
+      <div class="adv-scroll">
+        <table class="adv-table" data-source="refSummary" data-row-key="client">
+          <thead><tr><th data-field="client">Client</th><th data-field="promised" class="num">Promised</th><th data-field="received" class="num">Received</th><th data-field="converted" class="num">Converted</th><th data-field="total" class="num">Total</th><th data-field="names">Referred names</th><th data-field="lastNote">Latest note</th></tr></thead>
+          <tbody data-draw="refs"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="adv-grid2" id="charts">
+    <div class="adv-card" id="chart-follow">
+      <h2 class="adv-h2">Follow-up status</h2>
+      <p class="adv-sub">Clients by next follow-up date. Click a bar to filter the client list.</p>
+      <div class="adv-bars" data-draw="bars-follow" data-source="followByStatus"></div>
+    </div>
+    <div class="adv-card" id="chart-review">
+      <h2 class="adv-h2">Review status</h2>
+      <p class="adv-sub">Clients by next quarterly review date. Click a bar to filter the client list.</p>
+      <div class="adv-bars" data-draw="bars-review" data-source="reviewByStatus"></div>
+    </div>
+  </section>
+
+  <section class="adv-card" id="actions">
+    <h2 class="adv-h2">Action list</h2>
+    <p class="adv-sub">Click a client to open their card, log the call and set the next follow-up.</p>
+    <div class="adv-tabs" role="tablist">
+      <button class="adv-tab is-on" data-tab="follow" id="tab-follow">Follow-ups due</button>
+      <button class="adv-tab" data-tab="review" id="tab-review">Reviews due</button>
+    </div>
+    <div class="adv-panel" data-panel="follow" id="panel-follow">
+      <div class="adv-scroll">
+        <table class="adv-table" data-source="book" data-row-key="client">
+          <thead><tr><th data-field="client">Client</th><th data-field="mobile">Mobile</th><th data-field="nextFollow">Follow-up date</th><th data-field="followStatus">Status</th><th data-field="nextStep">Next step</th><th data-field="lastDiscussion">Last discussion</th></tr></thead>
+          <tbody data-draw="act-follow"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="adv-panel is-off" data-panel="review" id="panel-review">
+      <div class="adv-scroll">
+        <table class="adv-table" data-source="book" data-row-key="client">
+          <thead><tr><th data-field="client">Client</th><th data-field="mobile">Mobile</th><th data-field="lastReview">Last review</th><th data-field="nextReview">Review due</th><th data-field="reviewStatus">Status</th><th data-field="aum" class="num">AUM (₹)</th></tr></thead>
+          <tbody data-draw="act-review"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="adv-card" id="client-card">
+    <h2 class="adv-h2">Client card</h2>
+    <div class="adv-row adv-noprint">
+      <input class="adv-input adv-search" id="adv-pick" list="adv-client-list" placeholder="Type a client name…" aria-label="Choose client" autocomplete="off">
+      <datalist id="adv-client-list" data-draw="clientlist" data-source="clients"></datalist>
+      <button class="adv-btn ghost" id="adv-open">Open</button>
+    </div>
+    <p class="adv-empty" id="card-none">Pick a client above, or click any client in the tables.</p>
+
+    <div id="card-body" class="adv-off">
+      <div data-draw="card" data-source="book upcoming openReminders refSummary details"></div>
+      <hr class="adv-sep">
+      <div class="adv-cols">
+        <div id="log-form">
+          <h3 class="adv-h2">Log a conversation</h3>
+          <div class="adv-form">
+            <label>Date of connect<input type="date" class="adv-input" id="f-date" min="2000-01-01" max="2100-12-31"></label>
+            <label>Mode<select class="dash-select adv-input" id="f-mode"><option>Call</option><option>Meeting</option><option>Video Call</option><option>WhatsApp</option><option>Email</option><option>SMS</option></select></label>
+            <label>Outcome<select class="dash-select adv-input" id="f-outcome"><option value="">—</option><option>Interested</option><option>Needs Time</option><option>Callback Requested</option><option>Documents Pending</option><option>Invested</option><option>SIP</option><option>Lumpsum</option><option>No Response</option><option>Not Interested</option></select></label>
+            <label class="full">What was discussed<textarea class="adv-area" id="f-disc" placeholder="e.g. Discussed SIP top-up, wants to wait for bonus"></textarea></label>
+            <label class="full">Next step agreed<input class="adv-input" id="f-next" placeholder="e.g. Send ELSS switch proposal"></label>
+            <label>Follow-up date (if client asked)<input type="date" class="adv-input" id="f-follow" min="2000-01-01" max="2100-12-31"></label>
+            <div class="full adv-chips adv-noprint"><button class="adv-btn ghost small" data-plus="7">+7 days</button><button class="adv-btn ghost small" data-plus="15">+15 days</button><button class="adv-btn ghost small" data-plus="30">+30 days</button><button class="adv-btn ghost small" data-plus="90">+3 months</button></div>
+            <p class="adv-sub full" style="margin:0">Left blank, the next follow-up is set 30 days after this conversation.</p>
+            <div class="full adv-row"><button class="adv-btn" id="f-save">Save conversation</button><span class="adv-msg adv-off" id="f-msg" data-draw="note" data-note="f-msg"></span></div>
+          </div>
+        </div>
+        <div id="detail-form">
+          <h3 class="adv-h2">Client details</h3>
+          <div class="adv-form">
+            <label>Stage<select class="dash-select adv-input" id="d-stage"><option value="">—</option><option>Active</option><option>Review Due</option><option>Planning Top-up</option><option>SIP Paused / Stopped</option><option>Redemption Risk</option><option>Dormant</option></select></label>
+            <label>Priority<select class="dash-select adv-input" id="d-priority"><option value="">—</option><option>High</option><option>Medium</option><option>Low</option></select></label>
+            <label>Current AUM (₹)<input type="number" min="0" step="1" class="adv-input" id="d-aum"></label>
+            <label>Current SIP (₹/month)<input type="number" min="0" step="1" class="adv-input" id="d-sip"></label>
+            <label>Additional SIP (₹/month)<input type="number" min="0" step="1" class="adv-input" id="d-addsip"></label>
+            <label>Last portfolio review<input type="date" class="adv-input" id="d-review" min="2000-01-01" max="2100-12-31"></label>
+            <div class="full adv-row"><button class="adv-btn" id="d-save">Save details</button><button class="adv-btn ghost" id="d-reviewed">Review done today</button><span class="adv-msg adv-off" id="d-msg" data-draw="note" data-note="d-msg"></span></div>
+          </div>
+        </div>
+      </div>
+      <hr class="adv-sep">
+      <h3 class="adv-h2" id="history">Conversation history</h3>
+      <ul class="adv-hist" data-draw="history" data-source="interactions"></ul>
+    </div>
+  </section>
+
+  <section class="adv-card" id="all-clients">
+    <h2 class="adv-h2">All clients</h2>
+    <div class="adv-filters adv-noprint">
+      <input class="adv-input adv-search" id="adv-search" placeholder="Search name or mobile…" aria-label="Search clients">
+      <select class="dash-select adv-input" id="adv-fstatus" aria-label="Follow-up status">
+        <option value="">All follow-up statuses</option><option>Overdue</option><option>Due today</option><option>This week</option><option>Upcoming</option><option>Not contacted</option><option>No follow-up</option>
+      </select>
+      <select class="dash-select adv-input" id="adv-rstatus" aria-label="Review status">
+        <option value="">All review statuses</option><option>Overdue</option><option>Due soon</option><option>On track</option><option>No review date</option>
+      </select>
+      <button class="adv-btn ghost" id="adv-clear">Clear</button>
+    </div>
+    <p class="adv-sub" data-draw="count">—</p>
+    <div class="adv-scroll">
+      <table class="adv-table" data-source="book" data-row-key="client">
+        <thead><tr><th data-field="client">Client</th><th data-field="mobile">Mobile</th><th data-field="stage">Stage</th><th data-field="priority">Priority</th><th data-field="aum" class="num">AUM (₹)</th><th data-field="sip" class="num">SIP (₹)</th><th data-field="addSip" class="num">Add. SIP (₹)</th><th data-field="lastConnect">Last connect</th><th data-field="nextFollow">Next follow-up</th><th data-field="followStatus">Follow-up</th><th data-field="nextReview">Review due</th><th data-field="reviewStatus">Review</th></tr></thead>
+        <tbody data-draw="all"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script>
+// Fixed rules chosen by the advisor: quarterly reviews, 30-day default follow-up, 7-day reminder window.
+window.ADV = { selected: null, tab: 'follow', search: '', fstatus: '', rstatus: '' };
+
+dash.calc('book', {
+  title: 'Client follow-up and review status',
+  description: 'Each client with their latest conversation, next follow-up (client-asked date, else 30 days after last connect; none for clients marked no future investment) and next quarterly review (a review due date set for the client, else last review + 3 months).',
+  inputs: ['clients', 'details', 'interactions'],
+  fn: (clients, details, interactions) => {
+    const GAP_DAYS = 30, REVIEW_MONTHS = 3, REMIND_DAYS = 7;
+    const iso = (d) => d.toISOString().slice(0, 10);
+    const now = new Date();
+    const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const parse = (s) => new Date(String(s).slice(0, 10) + 'T00:00:00Z');
+    const addDays = (s, n) => { const d = parse(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+    const addMonths = (s, n) => {
+      const d = parse(s); const day = d.getUTCDate();
+      const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+      const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+      t.setUTCDate(Math.min(day, last)); return iso(t);
+    };
+    const daysFrom = (s) => Math.round((parse(s) - today) / 864e5);
+    const det = new Map(details.map((d) => [d.client, d]));
+    const latest = new Map();
+    for (const r of interactions) {
+      if (!r.client || !r.date) continue;
+      const p = latest.get(r.client);
+      if (!p || r.date > p.date || (r.date === p.date && String(r.savedAt || '') > String(p.savedAt || ''))) latest.set(r.client, r);
+    }
+    return clients.map((c) => {
+      const d = det.get(c.client) || {};
+      const l = latest.get(c.client);
+      const lastReview = d.lastReview || null;
+      const nextReview = d.reviewDue ? String(d.reviewDue).slice(0, 10) : (lastReview ? addMonths(lastReview, REVIEW_MONTHS) : null);
+      const rd = nextReview ? daysFrom(nextReview) : null;
+      const reviewStatus = rd === null ? 'No review date' : rd < 0 ? 'Overdue' : rd <= REMIND_DAYS ? 'Due soon' : 'On track';
+      const parked = d.noFollowUp && !(l && l.followUp);
+      const nextFollow = parked ? null : l ? (l.followUp || addDays(l.date, GAP_DAYS)) : null;
+      const fd = nextFollow ? daysFrom(nextFollow) : null;
+      const followStatus = parked ? 'No follow-up' : fd === null ? 'Not contacted' : fd < 0 ? 'Overdue' : fd === 0 ? 'Due today' : fd <= 7 ? 'This week' : 'Upcoming';
+      return {
+        client: c.client, mobile: c.mobile || '', stage: d.stage || '', priority: d.priority || '', onboarded: d.onboarded ? String(d.onboarded) : '',
+        aum: Number(d.aum) || 0, sip: Number(d.sip) || 0, addSip: Number(d.addSip) || 0,
+        lastReview, nextReview, reviewDays: rd, reviewStatus,
+        lastConnect: l ? l.date : null, lastMode: l ? (l.mode || '') : '', lastOutcome: l ? (l.outcome || '') : '',
+        lastDiscussion: l ? (l.discussion || '') : '', nextStep: l ? (l.nextStep || '') : '',
+        nextFollow, followDays: fd, followStatus,
+      };
+    });
+  },
+});
+
+dash.calc('kpis', {
+  title: 'Headline counts and totals',
+  description: 'Counts of clients by follow-up and review status, totals of AUM and SIPs, scheduled meetings, open reminders (due within 30 days or overdue) and references (a row without a count counts as one).',
+  inputs: ['book', 'meetings', 'openReminders', 'references'],
+  fn: (book, meetings, openReminders, references) => {
+    const now = new Date();
+    const todayS = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10);
+    const wk = new Date(todayS + 'T00:00:00Z'); wk.setUTCDate(wk.getUTCDate() + 6); const weekS = wk.toISOString().slice(0, 10);
+    const open = meetings.filter((m) => m.date && (m.status || 'Scheduled') === 'Scheduled');
+    const n = (k, v) => book.filter((r) => r[k] === v).length;
+    const sum = (k) => book.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+    return [{
+      clients: book.length,
+      overdue: n('followStatus', 'Overdue'), dueToday: n('followStatus', 'Due today'),
+      dueWeek: n('followStatus', 'This week'), notContacted: n('followStatus', 'Not contacted'),
+      reviewOverdue: n('reviewStatus', 'Overdue'), reviewSoon: n('reviewStatus', 'Due soon'),
+      reviewOk: n('reviewStatus', 'On track'), reviewNone: n('reviewStatus', 'No review date'),
+      aum: sum('aum'), sip: sum('sip'), addSip: sum('addSip'),
+      meetToday: open.filter((m) => m.date === todayS).length,
+      meetWeek: open.filter((m) => m.date >= todayS && m.date <= weekS).length,
+      meetUpcoming: open.filter((m) => m.date >= todayS).length,
+      meetPastOpen: open.filter((m) => m.date < todayS).length,
+      remDue: openReminders.filter((r) => r.days >= 0).length,
+      remOverdue: openReminders.filter((r) => r.days < 0).length,
+      refClients: new Set(references.map((r) => r.client)).size,
+      refReceived: references.filter((r) => r.status === 'Received' || r.status === 'Converted').reduce((a, r) => a + (Number(r.count) || 1), 0),
+      refConverted: references.filter((r) => r.status === 'Converted').reduce((a, r) => a + (Number(r.count) || 1), 0),
+      refPromised: references.filter((r) => r.status === 'Promised').reduce((a, r) => a + (Number(r.count) || 1), 0),
+    }];
+  },
+});
+
+dash.calc('upcoming', {
+  title: 'Scheduled meetings',
+  description: 'Meetings still marked Scheduled: from today on, plus past ones not yet closed, soonest first.',
+  inputs: ['meetings'],
+  fn: (meetings) => {
+    const now = new Date();
+    const todayS = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10);
+    return meetings
+      .filter((m) => m.date && (m.status || 'Scheduled') === 'Scheduled')
+      .map((m) => ({ id: m.id, client: m.client, date: m.date, time: m.time || '', type: m.type || '', mode: m.mode || '', agenda: m.agenda || '',
+        when: m.date < todayS ? 'Past, not closed' : m.date === todayS ? 'Today' : 'Upcoming' }))
+      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  },
+});
+
+dash.calc('openReminders', {
+  title: 'Open reminders due within 30 days',
+  description: 'Open reminders and next follow-ups from conversation notes that fall within the next 30 days, plus any overdue, soonest first. Later ones stay saved and appear here once they are 30 days away.',
+  inputs: ['reminders', 'book'],
+  fn: (reminders, book) => {
+    const now = new Date();
+    const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const daysTo = (s) => Math.round((new Date(String(s).slice(0, 10) + 'T00:00:00Z') - today) / 864e5);
+    const tasks = reminders
+      .filter((r) => r.date && (r.status || 'Open') === 'Open')
+      .map((r) => ({ id: r.id, kind: 'Reminder', client: r.client, date: r.date, task: r.task || '', days: daysTo(r.date) }));
+    const follows = book
+      .filter((b) => b.nextFollow && b.lastConnect)
+      .map((b) => ({ id: 'fu-' + b.client, kind: 'Follow-up', client: b.client, date: b.nextFollow,
+        task: 'Follow-up call' + (b.nextStep ? ': ' + b.nextStep : '') + (b.lastDiscussion ? '\nLast discussion: ' + b.lastDiscussion : ''),
+        days: daysTo(b.nextFollow) }));
+    return tasks.concat(follows)
+      .map((r) => ({ ...r, when: r.days < 0 ? 'Overdue' : r.days <= 30 ? 'Due soon' : 'Upcoming' }))
+      .filter((r) => r.days <= 30)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  },
+});
+
+dash.calc('refSummary', {
+  title: 'References by client',
+  description: 'For each client who referred: promised, received and converted references. A row without a count counts as one.',
+  inputs: ['references'],
+  fn: (references) => {
+    const by = new Map();
+    for (const r of references) {
+      if (!r.client) continue;
+      const c = by.get(r.client) || { client: r.client, promised: 0, received: 0, converted: 0, total: 0, names: [], lastNote: '', lastDate: '' };
+      const n = Number(r.count) || 1;
+      if (r.status === 'Promised') c.promised += n;
+      else if (r.status === 'Converted') { c.received += n; c.converted += n; }
+      else c.received += n;
+      c.total += n;
+      if (r.referredName) c.names.push(r.referredName);
+      if (String(r.date || '') >= c.lastDate) { c.lastDate = String(r.date || ''); c.lastNote = r.note || c.lastNote; }
+      by.set(r.client, c);
+    }
+    return [...by.values()].map((c) => ({ ...c, names: c.names.join(', ') })).sort((a, b) => b.total - a.total || a.client.localeCompare(b.client));
+  },
+});
+
+dash.calc('followByStatus', {
+  title: 'Clients by follow-up status',
+  inputs: ['book'],
+  fn: (book) => ['Overdue', 'Due today', 'This week', 'Upcoming', 'Not contacted', 'No follow-up']
+    .map((status) => ({ status, clients: book.filter((r) => r.followStatus === status).length })),
+});
+
+dash.calc('reviewByStatus', {
+  title: 'Clients by review status',
+  inputs: ['book'],
+  fn: (book) => ['Overdue', 'Due soon', 'On track', 'No review date']
+    .map((status) => ({ status, clients: book.filter((r) => r.reviewStatus === status).length })),
+});
+
+window.ADVfmt = {
+  inr: (v) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(Number(v) || 0),
+  inrSym: (v) => '₹' + new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(Number(v) || 0),
+  date: (s) => s ? d3.utcFormat('%d %b %Y')(new Date(String(s).slice(0, 10) + 'T00:00:00Z')) : '—',
+  enc: (s) => String(s).replace(/%/g, '%25').replace(/&/g, '%26').replace(/=/g, '%3D'),
+  cls: (status) => ({ 'Overdue': 's-bad', 'Due today': 's-warn', 'This week': 's-warn', 'Due soon': 's-warn', 'Upcoming': 's-ok', 'On track': 's-ok' }[status] || 's-muted'),
+  color: (status) => ({ 'Overdue': 'var(--color-bad)', 'Due today': 'var(--color-warn)', 'This week': 'var(--color-warn)', 'Due soon': 'var(--color-warn)', 'Upcoming': 'var(--color-ok)', 'On track': 'var(--color-ok)' }[status] || 'var(--cds-chart-muted)'),
+  slug: (name) => String(name).trim().replace(/[^A-Za-z0-9_.~:@+-]/g, '_').slice(0, 120),
+  pill: (status) => { const s = document.createElement('span'); s.className = 'adv-pill ' + window.ADVfmt.cls(status); s.textContent = status; return s; },
+  todayIso: () => { const n = new Date(); return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())).toISOString().slice(0, 10); },
+};
+</script>
+
+<script>
+// Headline numbers
+dash.draw('kpi', (el) => {
+  const k = dash.data('kpis');
+  if (k.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (k.status !== 'ok' || !k.data || !k.data[0]) { el.textContent = '—'; return; }
+  const v = k.data[0][el.getAttribute('data-field')];
+  el.textContent = el.getAttribute('data-fmt') === 'inr' ? window.ADVfmt.inrSym(v) : window.ADVfmt.inr(v);
+});
+
+dash.onData(() => {
+  const b = dash.data('interactions');
+  const none = b.status === 'ok' && b.data.length === 0;
+  document.querySelectorAll('#take-empty').forEach((p) => { p.hidden = !none; });
+  document.querySelectorAll('#take-busy').forEach((p) => { p.hidden = none; });
+});
+
+// Bar charts
+function advBars(el, id, field) {
+  const res = dash.data(id);
+  if (res.status !== 'ok' || !res.data) {
+    el.replaceChildren();
+    const p = document.createElement('p'); p.className = 'adv-empty';
+    p.textContent = res.status === 'error' ? 'This chart could not load.' : res.status === 'loading' ? 'Loading…' : '—';
+    el.appendChild(p); return;
+  }
+  const rows = res.data;
+  const total = d3.sum(rows, (r) => r.clients) || 1;
+  const max = d3.max(rows, (r) => r.clients) || 1;
+  el.replaceChildren();
+  const tip = document.createElement('div'); tip.className = 'adv-tip'; tip.hidden = true;
+  rows.forEach((r) => {
+    const row = document.createElement('div'); row.className = 'adv-bar';
+    row.setAttribute('role', 'button'); row.tabIndex = 0;
+    row.style.cursor = 'pointer';
+    const lab = document.createElement('span'); lab.textContent = r.status;
+    const track = document.createElement('div'); track.className = 'track';
+    const fill = document.createElement('div'); fill.className = 'fill'; fill.style.background = window.ADVfmt.color(r.status);
+    track.appendChild(fill);
+    const num = document.createElement('span'); num.className = 'num';
+    num.setAttribute('data-source', id); num.setAttribute('data-field', 'clients'); num.setAttribute('data-where', 'status=' + window.ADVfmt.enc(r.status));
+    num.textContent = String(r.clients);
+    row.append(lab, track, num);
+    requestAnimationFrame(() => { fill.style.width = (r.clients / max * 100) + '%'; });
+    row.addEventListener('mousemove', (e) => {
+      const box = el.getBoundingClientRect();
+      tip.textContent = `${r.status}: ${r.clients} clients (${Math.round(r.clients / total * 100)}%)`;
+      tip.hidden = false;
+      const x = Math.min(e.clientX - box.left + 12, box.width - tip.offsetWidth - 4);
+      tip.style.left = Math.max(0, x) + 'px'; tip.style.top = (e.clientY - box.top + 12) + 'px';
+    });
+    row.addEventListener('mouseleave', () => { tip.hidden = true; });
+    const pick = () => {
+      window.ADV[field] = r.status;
+      document.querySelectorAll(field === 'fstatus' ? '#adv-fstatus' : '#adv-rstatus').forEach((s) => { s.value = r.status; });
+      dash.draw('all'); dash.draw('count');
+      document.querySelectorAll('#all-clients').forEach((s) => s.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    };
+    row.addEventListener('click', pick);
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter') pick(); });
+    el.appendChild(row);
+  });
+  el.appendChild(tip);
+}
+dash.draw('bars-follow', (el) => advBars(el, 'followByStatus', 'fstatus'));
+dash.draw('bars-review', (el) => advBars(el, 'reviewByStatus', 'rstatus'));
+
+// Table helpers
+function advCell(tr, text, cls) { const td = document.createElement('td'); if (cls) td.className = cls; if (text instanceof Node) td.appendChild(text); else td.textContent = text == null || text === '' ? '—' : String(text); tr.appendChild(td); return td; }
+function advMsgRow(tbody, cols, text) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = cols; td.className = 'adv-empty'; td.textContent = text; tr.appendChild(td); tbody.appendChild(tr); }
+function advBookOrMsg(tbody, cols) {
+  const b = dash.data('book');
+  tbody.replaceChildren();
+  if (b.status === 'ok' && b.data) return b.data;
+  advMsgRow(tbody, cols, b.status === 'error' ? 'The client list could not load.' : 'Loading…');
+  return null;
+}
+function advRowClick(tr, name) { tr.addEventListener('click', () => window.ADVselect(name, true)); }
+
+dash.draw('act-follow', (tbody) => {
+  const rows = advBookOrMsg(tbody, 6); if (!rows) return;
+  const due = rows.filter((r) => ['Overdue', 'Due today', 'This week'].includes(r.followStatus))
+    .sort((a, b) => (a.followDays - b.followDays) || a.client.localeCompare(b.client));
+  if (!due.length) { advMsgRow(tbody, 6, 'No follow-ups due in the next 7 days.'); return; }
+  due.forEach((r) => {
+    const tr = document.createElement('tr');
+    advCell(tr, r.client, 'nowrap'); advCell(tr, r.mobile, 'nowrap'); advCell(tr, window.ADVfmt.date(r.nextFollow), 'nowrap');
+    advCell(tr, window.ADVfmt.pill(r.followStatus)); advCell(tr, r.nextStep, 'wrap'); advCell(tr, r.lastDiscussion, 'wrap');
+    advRowClick(tr, r.client); tbody.appendChild(tr);
+  });
+});
+
+dash.draw('act-review', (tbody) => {
+  const rows = advBookOrMsg(tbody, 6); if (!rows) return;
+  const due = rows.filter((r) => ['Overdue', 'Due soon'].includes(r.reviewStatus))
+    .sort((a, b) => (a.reviewDays - b.reviewDays) || a.client.localeCompare(b.client));
+  if (!due.length) { advMsgRow(tbody, 6, 'No reviews overdue or due in the next 7 days. Add last review dates in each client card.'); return; }
+  due.forEach((r) => {
+    const tr = document.createElement('tr');
+    advCell(tr, r.client, 'nowrap'); advCell(tr, r.mobile, 'nowrap'); advCell(tr, window.ADVfmt.date(r.lastReview), 'nowrap');
+    advCell(tr, window.ADVfmt.date(r.nextReview), 'nowrap'); advCell(tr, window.ADVfmt.pill(r.reviewStatus)); advCell(tr, r.aum ? window.ADVfmt.inr(r.aum) : '—', 'num');
+    advRowClick(tr, r.client); tbody.appendChild(tr);
+  });
+});
+
+function advFiltered() {
+  const b = dash.data('book'); if (b.status !== 'ok' || !b.data) return null;
+  const q = window.ADV.search.trim().toLowerCase();
+  return b.data.filter((r) =>
+    (!q || r.client.toLowerCase().includes(q) || String(r.mobile).includes(q)) &&
+    (!window.ADV.fstatus || r.followStatus === window.ADV.fstatus) &&
+    (!window.ADV.rstatus || r.reviewStatus === window.ADV.rstatus));
+}
+
+dash.draw('all', (tbody) => {
+  const rows0 = advBookOrMsg(tbody, 12); if (!rows0) return;
+  const rows = advFiltered().sort((a, b) => a.client.localeCompare(b.client));
+  if (!rows.length) { advMsgRow(tbody, 12, 'No clients match these filters.'); return; }
+  rows.forEach((r) => {
+    const tr = document.createElement('tr');
+    advCell(tr, r.client, 'nowrap'); advCell(tr, r.mobile, 'nowrap'); advCell(tr, r.stage, 'nowrap'); advCell(tr, r.priority);
+    advCell(tr, r.aum ? window.ADVfmt.inr(r.aum) : '—', 'num'); advCell(tr, r.sip ? window.ADVfmt.inr(r.sip) : '—', 'num'); advCell(tr, r.addSip ? window.ADVfmt.inr(r.addSip) : '—', 'num');
+    advCell(tr, window.ADVfmt.date(r.lastConnect), 'nowrap'); advCell(tr, window.ADVfmt.date(r.nextFollow), 'nowrap'); advCell(tr, window.ADVfmt.pill(r.followStatus));
+    advCell(tr, window.ADVfmt.date(r.nextReview), 'nowrap'); advCell(tr, window.ADVfmt.pill(r.reviewStatus));
+    advRowClick(tr, r.client); tbody.appendChild(tr);
+  });
+});
+
+dash.draw('count', (el) => {
+  const rows = advFiltered();
+  const b = dash.data('book');
+  el.textContent = rows ? `Showing ${rows.length} of ${b.data.length} clients` : '—';
+});
+
+dash.draw('clientlist', (dl) => {
+  const c = dash.data('clients');
+  dl.replaceChildren(...(c.status === 'ok' ? c.data : []).map((r) => { const o = document.createElement('option'); o.value = r.client; return o; }));
+});
+
+// Client card summary
+dash.draw('card', (el) => {
+  el.replaceChildren();
+  const name = window.ADV.selected; if (!name) return;
+  const b = dash.data('book');
+  if (b.status !== 'ok' || !b.data) { const p = document.createElement('p'); p.className = 'adv-empty'; p.textContent = 'Loading…'; el.appendChild(p); return; }
+  const r = b.data.find((x) => x.client === name); if (!r) return;
+  const where = 'client=' + window.ADVfmt.enc(r.client);
+  const h = document.createElement('p'); h.className = 'adv-cname'; h.textContent = r.client; h.setAttribute('data-source', 'book'); h.setAttribute('data-field', 'client'); h.setAttribute('data-where', where);
+  el.appendChild(h);
+  const grid = document.createElement('div'); grid.className = 'adv-client-top';
+  const kv = (k, field, val, node) => {
+    const d = document.createElement('div'); d.className = 'adv-kv';
+    const a = document.createElement('div'); a.className = 'k'; a.textContent = k;
+    const v = document.createElement('div'); v.className = 'v'; v.setAttribute('data-source', 'book'); v.setAttribute('data-field', field); v.setAttribute('data-where', where);
+    if (node) v.appendChild(node); else v.textContent = val || '—';
+    d.append(a, v); grid.appendChild(d);
+  };
+  kv('Mobile', 'mobile', r.mobile);
+  kv('Stage', 'stage', r.stage);
+  kv('Last connect', 'lastConnect', r.lastConnect ? window.ADVfmt.date(r.lastConnect) + (r.lastMode ? ' · ' + r.lastMode : '') : '');
+  kv('Next follow-up', 'nextFollow', r.nextFollow ? window.ADVfmt.date(r.nextFollow) : '');
+  kv('Follow-up status', 'followStatus', '', window.ADVfmt.pill(r.followStatus));
+  kv('Last review', 'lastReview', r.lastReview ? window.ADVfmt.date(r.lastReview) : '');
+  kv('Next review', 'nextReview', r.nextReview ? window.ADVfmt.date(r.nextReview) : '');
+  kv('Review status', 'reviewStatus', '', window.ADVfmt.pill(r.reviewStatus));
+  kv('AUM', 'aum', r.aum ? window.ADVfmt.inrSym(r.aum) : '');
+  kv('SIP / Additional SIP', 'sip', (r.sip || r.addSip) ? window.ADVfmt.inrSym(r.sip) + ' / ' + window.ADVfmt.inrSym(r.addSip) : '');
+  {
+    const det = (dash.data('details').data || []).find((x) => x.client === name) || {};
+    if (det.onboarded) kv('Client since', 'onboarded', String(det.onboarded));
+    const rs = dash.data('refSummary');
+    const rr = rs.status === 'ok' && rs.data ? rs.data.find((x) => x.client === name) : null;
+    if (rr) {
+      const d = document.createElement('div'); d.className = 'adv-kv';
+      const a = document.createElement('div'); a.className = 'k'; a.textContent = 'References';
+      const v = document.createElement('div'); v.className = 'v';
+      v.textContent = `${rr.received} received · ${rr.promised} promised`;
+      d.append(a, v); grid.appendChild(d);
+    }
+    const orr = dash.data('openReminders');
+    const nr = orr.status === 'ok' && orr.data ? orr.data.find((x) => x.client === name) : null;
+    if (nr) {
+      const d = document.createElement('div'); d.className = 'adv-kv';
+      const a = document.createElement('div'); a.className = 'k'; a.textContent = 'Next reminder';
+      const v = document.createElement('div'); v.className = 'v'; v.setAttribute('data-source', 'openReminders'); v.setAttribute('data-field', 'date'); v.setAttribute('data-where', 'id=' + window.ADVfmt.enc(nr.id));
+      v.textContent = window.ADVfmt.date(nr.date) + ' · ' + nr.task;
+      d.append(a, v); grid.appendChild(d);
+    }
+  }
+  const up = dash.data('upcoming');
+  const nm = up.status === 'ok' && up.data ? up.data.find((m) => m.client === name && m.when !== 'Past, not closed') : null;
+  {
+    const d = document.createElement('div'); d.className = 'adv-kv';
+    const a = document.createElement('div'); a.className = 'k'; a.textContent = 'Next meeting';
+    const v = document.createElement('div'); v.className = 'v';
+    if (nm) { v.setAttribute('data-source', 'upcoming'); v.setAttribute('data-field', 'date'); v.setAttribute('data-where', 'id=' + window.ADVfmt.enc(nm.id)); v.textContent = window.ADVfmt.date(nm.date) + (nm.time ? ' ' + nm.time : '') + ' · ' + nm.type; }
+    else v.textContent = '—';
+    d.append(a, v); grid.appendChild(d);
+  }
+  el.appendChild(grid);
+  if (r.lastDiscussion || r.nextStep) {
+    const p = document.createElement('p'); p.className = 'adv-sub'; p.style.margin = '0';
+    p.textContent = (r.lastDiscussion ? 'Last discussion: ' + r.lastDiscussion : '') + (r.nextStep ? (r.lastDiscussion ? ' · ' : '') + 'Next step: ' + r.nextStep : '');
+    el.appendChild(p);
+  }
+});
+
+dash.draw('meetings', (ul) => {
+  ul.replaceChildren();
+  const res = dash.data('upcoming');
+  const msgLi = (t) => { const li = document.createElement('li'); li.className = 'adv-empty'; li.textContent = t; ul.appendChild(li); };
+  if (res.status !== 'ok' || !res.data) { msgLi(res.status === 'error' ? 'Meetings could not load.' : 'Loading…'); return; }
+  if (!res.data.length) { msgLi('No meetings scheduled yet.'); return; }
+  res.data.slice(0, 12).forEach((m) => {
+    const where = 'id=' + window.ADVfmt.enc(m.id);
+    const mark = (el, field) => { el.setAttribute('data-source', 'upcoming'); el.setAttribute('data-field', field); el.setAttribute('data-where', where); return el; };
+    const li = document.createElement('li'); li.className = 'adv-meet' + (m.when === 'Today' ? ' is-today' : '');
+    const when = document.createElement('div'); when.className = 'when';
+    const d = new Date(m.date + 'T00:00:00Z');
+    const day = mark(document.createElement('div'), 'date'); day.className = 'day'; day.textContent = d3.utcFormat('%d')(d);
+    const mon = document.createElement('div'); mon.className = 'mon'; mon.textContent = d3.utcFormat('%b %a')(d);
+    const tm = mark(document.createElement('div'), 'time'); tm.className = 'tm'; tm.textContent = m.time || '';
+    when.append(day, mon, tm);
+    const body = document.createElement('div');
+    const who = mark(document.createElement('div'), 'client'); who.className = 'who'; who.textContent = m.client;
+    who.addEventListener('click', () => window.ADVselect(m.client, true));
+    const tags = document.createElement('div'); tags.className = 'tags';
+    const pill = document.createElement('span'); pill.className = 'adv-pill ' + (m.when === 'Past, not closed' ? 's-bad' : m.when === 'Today' ? 's-warn' : 's-ok'); pill.textContent = m.when;
+    const ty = mark(document.createElement('span'), 'type'); ty.textContent = m.type;
+    const mo = mark(document.createElement('span'), 'mode'); mo.textContent = m.mode ? '· ' + m.mode : '';
+    tags.append(pill, ty, mo);
+    const ag = mark(document.createElement('div'), 'agenda'); ag.className = 'agenda'; ag.textContent = m.agenda || 'No agenda added.';
+    const acts = document.createElement('div'); acts.className = 'acts adv-noprint';
+    const btn = (label, cls) => { const b = document.createElement('button'); b.className = 'adv-btn small ' + (cls || 'ghost'); b.textContent = label; acts.appendChild(b); return b; };
+    const done = btn('Mark done', '');
+    const cancel = btn('Cancel meeting');
+    done.addEventListener('click', () => window.ADVcloseMeeting(m, 'Done', done));
+    cancel.addEventListener('click', () => {
+      if (cancel.dataset.armed !== '1') { cancel.dataset.armed = '1'; cancel.textContent = 'Click again to cancel'; return; }
+      window.ADVcloseMeeting(m, 'Cancelled', cancel);
+    });
+    body.append(who, tags, ag, acts);
+    li.append(when, body);
+    ul.appendChild(li);
+  });
+  if (res.data.length > 12) msgLi(`+ ${res.data.length - 12} more scheduled`);
+});
+
+dash.draw('reminders', (ul) => {
+  ul.replaceChildren();
+  const res = dash.data('openReminders');
+  const msgLi = (t) => { const li = document.createElement('li'); li.className = 'adv-empty'; li.textContent = t; ul.appendChild(li); };
+  if (res.status !== 'ok' || !res.data) { msgLi(res.status === 'error' ? 'Reminders could not load.' : 'Loading…'); return; }
+  if (!res.data.length) { msgLi('No reminders due in the next 30 days.'); return; }
+  res.data.slice(0, 15).forEach((r) => {
+    const where = 'id=' + window.ADVfmt.enc(r.id);
+    const mark = (el, field) => { el.setAttribute('data-source', 'openReminders'); el.setAttribute('data-field', field); el.setAttribute('data-where', where); return el; };
+    const li = document.createElement('li'); li.className = 'adv-meet' + (r.when === 'Due soon' ? ' is-today' : '');
+    const when = document.createElement('div'); when.className = 'when';
+    const d = new Date(r.date + 'T00:00:00Z');
+    const day = mark(document.createElement('div'), 'date'); day.className = 'day'; day.textContent = d3.utcFormat('%d')(d);
+    const mon = document.createElement('div'); mon.className = 'mon'; mon.textContent = d3.utcFormat('%b %Y')(d);
+    when.append(day, mon);
+    const body = document.createElement('div');
+    const who = mark(document.createElement('div'), 'client'); who.className = 'who'; who.textContent = r.client;
+    who.addEventListener('click', () => window.ADVselect(r.client, true));
+    const tags = document.createElement('div'); tags.className = 'tags';
+    const pill = document.createElement('span'); pill.className = 'adv-pill ' + (r.when === 'Overdue' ? 's-bad' : r.when === 'Due soon' ? 's-warn' : 's-ok'); pill.textContent = r.when;
+    const dd = document.createElement('span'); dd.textContent = r.days < 0 ? `${-r.days} days ago` : r.days === 0 ? 'today' : `in ${r.days} days`;
+    const kd = mark(document.createElement('span'), 'kind'); kd.textContent = '· ' + r.kind;
+    tags.append(pill, dd, kd);
+    const t = mark(document.createElement('div'), 'task'); t.className = 'agenda'; t.textContent = r.task;
+    const acts = document.createElement('div'); acts.className = 'acts adv-noprint';
+    const b = document.createElement('button'); b.className = 'adv-btn small'; b.textContent = r.kind === 'Follow-up' ? 'Log the call' : 'Mark done'; acts.appendChild(b);
+    if (r.kind === 'Follow-up') b.addEventListener('click', () => window.ADVselect(r.client, true));
+    else b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
+        await db.doc(`data/users/${await user.id()}/advisor/reminders/${r.id}`).update({ status: 'Done', closedAt: new Date().toISOString() }); }
+      catch (e) { b.disabled = false; b.textContent = 'Could not update'; }
+    });
+    body.append(who, tags, t, acts);
+    li.append(when, body);
+    ul.appendChild(li);
+  });
+  if (res.data.length > 15) msgLi(`+ ${res.data.length - 15} more reminders`);
+});
+
+dash.draw('refs', (tbody) => {
+  tbody.replaceChildren();
+  const res = dash.data('refSummary');
+  if (res.status !== 'ok' || !res.data) { advMsgRow(tbody, 7, res.status === 'error' ? 'References could not load.' : 'Loading…'); return; }
+  if (!res.data.length) { advMsgRow(tbody, 7, 'No references recorded yet.'); return; }
+  res.data.forEach((r) => {
+    const tr = document.createElement('tr');
+    advCell(tr, r.client, 'nowrap'); advCell(tr, String(r.promised), 'num'); advCell(tr, String(r.received), 'num'); advCell(tr, String(r.converted), 'num'); advCell(tr, String(r.total), 'num');
+    advCell(tr, r.names, 'wrap'); advCell(tr, r.lastNote, 'wrap');
+    advRowClick(tr, r.client); tbody.appendChild(tr);
+  });
+});
+
+dash.draw('history', (ul) => {
+  ul.replaceChildren();
+  const name = window.ADV.selected; if (!name) return;
+  const res = dash.data('interactions');
+  if (res.status !== 'ok') { const li = document.createElement('li'); li.textContent = res.status === 'error' ? 'History could not load.' : 'Loading…'; ul.appendChild(li); return; }
+  const list = res.data.filter((r) => r.client === name)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.savedAt || '').localeCompare(String(a.savedAt || '')));
+  if (!list.length) { const li = document.createElement('li'); li.className = 'adv-empty'; li.textContent = 'No conversations logged yet for this client.'; ul.appendChild(li); return; }
+  list.forEach((r) => {
+    const li = document.createElement('li');
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const d = document.createElement('b'); d.textContent = window.ADVfmt.date(r.date);
+    const m = document.createElement('span'); m.textContent = [r.mode, r.outcome].filter(Boolean).join(' · ');
+    meta.append(d, m);
+    if (r.followUp) { const f = document.createElement('span'); f.textContent = 'Asked follow-up: ' + window.ADVfmt.date(r.followUp); meta.appendChild(f); }
+    const del = document.createElement('button'); del.className = 'adv-btn ghost small adv-noprint'; del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
+      if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Click again to delete'; return; }
+      del.disabled = true;
+      try { const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]); await db.doc(`data/users/${await user.id()}/advisor/interactions/${r.id}`).delete(); }
+      catch (e) { del.disabled = false; del.textContent = 'Could not delete'; }
+    });
+    meta.appendChild(del);
+    li.appendChild(meta);
+    if (r.discussion) { const t = document.createElement('div'); t.className = 'txt'; t.textContent = r.discussion; li.appendChild(t); }
+    if (r.nextStep) { const t = document.createElement('div'); t.className = 'txt'; t.textContent = 'Next step: ' + r.nextStep; li.appendChild(t); }
+    ul.appendChild(li);
+  });
+});
+</script>
+
+<script>
+// Interactions: tabs, filters, client selection and saving
+(function () {
+  const $ = (sel) => Array.from(document.querySelectorAll(sel));
+  const setVal = (sel, v) => $(sel).forEach((e) => { e.value = v == null ? '' : v; });
+  const getVal = (sel) => { const e = $(sel)[0]; return e ? e.value : ''; };
+  setVal('#f-date', window.ADVfmt.todayIso());
+
+  $('.adv-tab').forEach((b) => b.addEventListener('click', () => {
+    window.ADV.tab = b.dataset.tab;
+    $('.adv-tab').forEach((x) => x.classList.toggle('is-on', x.dataset.tab === window.ADV.tab));
+    $('.adv-panel').forEach((p) => p.classList.toggle('is-off', p.dataset.panel !== window.ADV.tab));
+  }));
+
+  $('#adv-search').forEach((i) => i.addEventListener('input', () => { window.ADV.search = i.value; dash.draw('all'); dash.draw('count'); }));
+  $('#adv-fstatus').forEach((s) => s.addEventListener('change', () => { window.ADV.fstatus = s.value; dash.draw('all'); dash.draw('count'); }));
+  $('#adv-rstatus').forEach((s) => s.addEventListener('change', () => { window.ADV.rstatus = s.value; dash.draw('all'); dash.draw('count'); }));
+  $('#adv-clear').forEach((b) => b.addEventListener('click', () => {
+    Object.assign(window.ADV, { search: '', fstatus: '', rstatus: '' });
+    setVal('#adv-search', ''); setVal('#adv-fstatus', ''); setVal('#adv-rstatus', '');
+    dash.draw('all'); dash.draw('count');
+  }));
+
+  window.ADVselect = function (name, scroll) {
+    const c = dash.data('clients');
+    if (c.status !== 'ok' || !c.data.some((r) => r.client === name)) return false;
+    window.ADV.selected = name;
+    setVal('#adv-pick', name);
+    $('#card-body').forEach((e) => e.classList.remove('adv-off'));
+    $('#card-none').forEach((e) => e.classList.add('adv-off'));
+    const det = (dash.data('details').data || []).find((r) => r.client === name) || {};
+    setVal('#d-stage', det.stage); setVal('#d-priority', det.priority); setVal('#d-aum', det.aum);
+    setVal('#d-sip', det.sip); setVal('#d-addsip', det.addSip); setVal('#d-review', det.lastReview);
+    setVal('#f-date', window.ADVfmt.todayIso()); setVal('#f-mode', 'Call'); setVal('#f-outcome', '');
+    setVal('#f-disc', ''); setVal('#f-next', ''); setVal('#f-follow', '');
+    $('#f-msg, #d-msg').forEach((e) => e.classList.add('adv-off')); if (window.ADVnotes) { window.ADVnotes = {}; }
+    dash.draw('card'); dash.draw('history');
+    if (scroll) $('#client-card').forEach((s) => s.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    return true;
+  };
+
+  const tryOpen = () => { const v = getVal('#adv-pick').trim(); const all = dash.data('clients').data || [];
+    const hit = all.find((r) => r.client === v) || all.find((r) => r.client.toLowerCase() === v.toLowerCase());
+    if (hit) window.ADVselect(hit.client, false); };
+  $('#adv-pick').forEach((i) => { i.addEventListener('change', tryOpen); i.addEventListener('keydown', (e) => { if (e.key === 'Enter') tryOpen(); }); });
+  $('#adv-open').forEach((b) => b.addEventListener('click', tryOpen));
+
+  $('[data-plus]').forEach((b) => b.addEventListener('click', () => {
+    const base = getVal('#f-date') || window.ADVfmt.todayIso();
+    const d = new Date(base + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + Number(b.dataset.plus));
+    setVal('#f-follow', d.toISOString().slice(0, 10));
+  }));
+
+  const show = (sel, ok) => $(sel).forEach((e) => { e.classList.remove('adv-off'); e.classList.toggle('ok', ok); e.classList.toggle('bad', !ok); });
+  const okDate = (s) => !s || /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+  async function ctx() { const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]); if (!db || !user) throw new Error('unavailable'); const uid = await user.id(); if (!uid) throw new Error('signed out'); return { db, uid }; }
+
+  $('#f-save').forEach((btn) => btn.addEventListener('click', async () => {
+    const name = window.ADV.selected; if (!name) return;
+    const date = getVal('#f-date'), followUp = getVal('#f-follow');
+    if (!date || !okDate(date) || !okDate(followUp)) { show('#f-msg', false); window.ADVnote('f-msg', 'Please enter a valid date.'); return; }
+    btn.disabled = true;
+    try {
+      const { db, uid } = await ctx();
+      await db.collection(`data/users/${uid}/advisor/interactions`).add({
+        client: name, date, mode: getVal('#f-mode'), outcome: getVal('#f-outcome'),
+        discussion: getVal('#f-disc').trim(), nextStep: getVal('#f-next').trim(), followUp: followUp || '',
+        savedAt: new Date().toISOString(),
+      });
+      setVal('#f-disc', ''); setVal('#f-next', ''); setVal('#f-follow', ''); setVal('#f-outcome', '');
+      show('#f-msg', true); window.ADVnote('f-msg', 'Saved.');
+    } catch (e) { show('#f-msg', false); window.ADVnote('f-msg', 'That wasn’t saved. Please try again.'); }
+    btn.disabled = false;
+  }));
+
+  async function saveDetails(patch, btn) {
+    const name = window.ADV.selected; if (!name) return;
+    btn.disabled = true;
+    try {
+      const { db, uid } = await ctx();
+      const cur = (dash.data('details').data || []).find((r) => r.client === name) || {};
+      const { id, ...rest } = cur;
+      await db.doc(`data/users/${uid}/advisor/clients/${window.ADVfmt.slug(name)}`).set({ ...rest, client: name, ...patch, savedAt: new Date().toISOString() });
+      show('#d-msg', true); window.ADVnote('d-msg', 'Saved.');
+    } catch (e) { show('#d-msg', false); window.ADVnote('d-msg', 'That wasn’t saved. Please try again.'); }
+    btn.disabled = false;
+  }
+  const num = (s) => s === '' ? 0 : Math.max(0, Number(s) || 0);
+  $('#d-save').forEach((btn) => btn.addEventListener('click', () => {
+    const rv = getVal('#d-review');
+    if (!okDate(rv)) { show('#d-msg', false); window.ADVnote('d-msg', 'Please enter a valid review date.'); return; }
+    saveDetails({ stage: getVal('#d-stage'), priority: getVal('#d-priority'), aum: num(getVal('#d-aum')), sip: num(getVal('#d-sip')), addSip: num(getVal('#d-addsip')), lastReview: rv, ...(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).lastReview !== rv ? { reviewDue: '' } : {}) }, btn);
+  }));
+  // Meetings
+  window.ADVcloseMeeting = async (m, status, btn) => {
+    btn.disabled = true;
+    try {
+      const { db, uid } = await ctx();
+      await db.doc(`data/users/${uid}/advisor/meetings/${m.id}`).update({ status, closedAt: new Date().toISOString() });
+      if (status === 'Done') {
+        if (m.type === 'Portfolio review') {
+          const cur = (dash.data('details').data || []).find((r) => r.client === m.client) || {};
+          const { id, ...rest } = cur;
+          await db.doc(`data/users/${uid}/advisor/clients/${window.ADVfmt.slug(m.client)}`).set({ ...rest, client: m.client, lastReview: m.date, reviewDue: '', savedAt: new Date().toISOString() });
+        }
+        window.ADVselect(m.client, true);
+        setVal('#f-date', m.date); setVal('#f-mode', m.mode === 'Video call' ? 'Video Call' : m.mode === 'Phone call' ? 'Call' : 'Meeting');
+        setVal('#f-disc', m.type + (m.agenda ? '\n' + m.agenda : ''));
+      }
+    } catch (e) { btn.disabled = false; btn.textContent = 'Could not update'; }
+  };
+
+  $('#d-reviewed').forEach((btn) => btn.addEventListener('click', () => {
+    const t = window.ADVfmt.todayIso(); setVal('#d-review', t); saveDetails({ lastReview: t, reviewDue: '' }, btn);
+  }));
+})();
+</script>
+
+<script>
+// Save messages are drawings, so their words can change
+window.ADVnotes = {};
+window.ADVnote = (id, text) => { window.ADVnotes[id] = text; dash.draw('note'); };
+dash.draw('note', (el) => { el.textContent = window.ADVnotes[el.dataset.note] || ''; });
+</script>
+
+</div>
+<link rel="stylesheet" href="armspace.css">
+<script src="armspace.js"></script>
+<script>window.__trackerStart && window.__trackerStart();</script>
+</body>
+</html>

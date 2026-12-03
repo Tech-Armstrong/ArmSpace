@@ -1,0 +1,83 @@
+# --- Secrets: never commit (API keys, database password, Cloudflare token) ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Node (root package.json, and the web app in frontend/) ---
+node_modules/
+frontend/.next/
+frontend/out/
+npm-debug.log*
+yarn-error.log*
+*.tsbuildinfo
+
+# --- App data: personal email content, per-user memory, sign-in records ---
+# markdown copies of chats and notes
+outputs/
+# each user's long-term memory (also stored in the database)
+memories/
+# old sign-in files (*.json.imported)
+data/
+# files attached to an EOD that hasn't been sent yet
+uploads/
+# Granola transcripts saved by backend/test_granola/test_granola.py
+backend/test_granola/output/
+# Holiday lists uploaded by HR in the app (named "YYYYMMDD-HHMMSS <file>"); keep the hand-placed lists tracked
+backend/holidays/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*
+
+# --- Client data: confidential (names, mobiles, PAN, AUM, conversation notes) ---
+# client master lists for the monthly import (python backend/clients.py import <file>), wherever they are dropped
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+Investor-Report*
+# Client Tracker exports, backups and the standalone copy's data file
+tracker-data*.json
+client-tracker-backup-*.json
+client-tracker-*.csv
+frontend/public/tracker/data.js
+# the client master list and per-user trackers if they are ever exported as files
+master.json
+# hand-placed holiday lists stay tracked (HR uploads, "YYYYMMDD-HHMMSS <file>", stay ignored by the rule above)
+!backend/holidays/*.xlsx
+!backend/holidays/*.csv
+backend/holidays/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*
+
+# --- Sign-in tokens, keys and credentials ---
+# Granola OAuth client + tokens (test_granola_mcp.py saves them in its output/ folder, ignored above)
+.granola_mcp_*.json
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+*-token.json
+# Claude Code's personal settings (local permissions)
+.claude/settings.local.json
+
+# --- Local databases and logs ---
+*.sqlite
+*.sqlite3
+*.db
+*.log
+
+# --- Editors and OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

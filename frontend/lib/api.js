@@ -1,0 +1,126 @@
+// Client for server.py.
+//
+// Turn:      { status: "done", reply, todos } | { status: "needs_approval", approvals }
+// Approval:  { interrupt_id, index, tool, description, actions: [{ tool, arguments }] }
+// Decision:  { interrupt_id, index, approve, feedback }
+// Notes:     { title, summary, action_items: [{ text, done }], notes }
+
+async function post(path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Can't reach the server. Check that `python server.py` is running.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (typeof data.detail === "string") throw new Error(data.detail);
+    throw new Error(res.status >= 500
+      ? `The server didn't answer properly (${res.status}). Check the terminal running \`npm run dev\` for errors.`
+      : `Something went wrong (${res.status}).`);
+  }
+  return data;
+}
+
+async function get(path) {
+  const res = await fetch(path).catch(() => null);
+  if (!res || !res.ok) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+  return res.json();
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** `start` is {status: "working", job_id}: ask the server every 2 s until the Turn is ready (max 20 minutes). */
+async function waitForTurn(sessionId, start) {
+  if (start.status !== "working") return start; // already a Turn
+  const url = `/api/job/${start.job_id}?session_id=${encodeURIComponent(sessionId)}`;
+  let networkErrors = 0;
+  for (const deadline = Date.now() + 20 * 60 * 1000; Date.now() < deadline;) {
+    await sleep(2000);
+    let res;
+    try {
+      res = await fetch(url, { cache: "no-store" });
+    } catch {
+      if (++networkErrors >= 15) throw new Error("Lost the connection to the server while it was working.");
+      continue; // a blip (e.g. tunnel reconnecting): keep waiting
+    }
+    networkErrors = 0;
+    const data = await res.json().catch(() => null);
+    if (!data) {
+      if (res.status >= 500 || res.status === 0) continue; // proxy hiccup, try again
+      throw new Error(`Something went wrong (${res.status}).`);
+    }
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
+    if (data.status !== "working") return data;
+  }
+  throw new Error("This is taking longer than 20 minutes. Try again, or ask for a shorter period.");
+}
+
+function managerBody(m) {
+  if (!m || m.has_manager === null || m.has_manager === undefined) return {};
+  return { has_manager: m.has_manager, manager_email: m.has_manager ? m.manager_email || "" : null };
+}
+
+export const api = {
+  me: () => get("/api/me"),
+  // -> { status: "sign_in" | "connect", user_id, steps } | { status: "choose_role", roles } | { status: "choose_manager" }
+  //    | { status: "ready", session_id, user_id, role, has_manager, manager_email, eod_to }
+  // manager: { has_manager, manager_email } from "Do you have a reporting manager?" (Cc on EOD reports)
+  startSession: (userId, role, manager) => post("/api/session", { user_id: userId, role: role || null, ...managerBody(manager) }),
+  connect: (userId, toolkit, role, manager) =>
+    post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager) }),
+  setManager: (manager) => post("/api/manager", managerBody(manager)),
+  logout: () => post("/api/logout", {}),
+  // leave days (YYYY-MM-DD)
+  leaveList: (start, end) => get(`/api/leave?start=${start}&end=${end}`),
+  setLeave: (date, on, end) => post("/api/leave", { date, on, end: end || null }),
+  holidays: (start, end) => get(`/api/holidays?start=${start}&end=${end}`),
+  // HR only. -> { count, years, file, holidays: [{ date, name }] }
+  uploadHolidays: async (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/holidays/upload", { method: "POST", body: form }).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
+    return data;
+  },
+  // Long turns (an EOD takes minutes) run in the background on the server; we poll until the Turn is ready.
+  // Files for the next EOD email: -> { attachments: [{ id, name, size }] }
+  attachments: () => get("/api/attachments"),
+  addAttachment: async (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/attachments", { method: "POST", body: form }).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check that the backend is running.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
+    return data;
+  },
+  removeAttachment: async (id) => {
+    const res = await fetch(`/api/attachments/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+    if (!res || !res.ok) throw new Error("Couldn't remove that file.");
+    return res.json();
+  },
+  // -> { apps: [{ slug, name, logo, connected, optional }] }
+  apps: () => get("/api/apps"),
+  // Next two weeks from Gmail invites + Granola:
+  // -> { meetings: [{ title, start, end, all_day, organizer, link, recurring, sources: ["invite"|"email"|"granola"], granola_id }],
+  //      sources: { invite, email: "ok" | "error: …", granola: "ok" | "not_connected" | "error: …" }, days, fetched_at }
+  // RM only. Their part of the client list (imported monthly in the backend) + meetings sorted into folders:
+  // -> { loaded, file, count, total, rm_names, existing, prospects, sources,
+  //      folders: { existing: [{ name, status, in_list, email, aum, family_id, meetings: [...] }], prospects: [...] } }
+  clients: (refresh) => get(`/api/clients${refresh ? "?refresh=1" : ""}`),
+  upcoming: (refresh) => get(`/api/meetings/upcoming${refresh ? "?refresh=1" : ""}`),
+  // EOD edited in the approval card -> the body exactly as it will be sent (times and summary worked out)
+  normalizeEod: (bodyHtml) => post("/api/eod/normalize", { body_html: bodyHtml }),
+  chat: async (sessionId, message) =>
+    waitForTurn(sessionId, await post("/api/chat", { session_id: sessionId, message })),
+  approve: async (sessionId, decisions) =>
+    waitForTurn(sessionId, await post("/api/approve", { session_id: sessionId, decisions })),
+  saveNotes: (sessionId, notes) => post("/api/notes", { session_id: sessionId, ...notes }),
+};

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="440 160 1120 1120">
+  <!-- ArmSpace favicon: the logo in a square frame, without the base shadow so it stays crisp at 16-32 px -->
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#03639a"/><stop offset="1" stop-color="#1173a3"/></linearGradient>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7cc544"/><stop offset="1" stop-color="#157234"/></linearGradient>
+    <linearGradient id="s" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#c9c9cc"/><stop offset="1" stop-color="#6d6e72"/></linearGradient>
+    <path id="o" d="M738 514 L779.5 464 L821 514 L821 850 C821 955 757 1032 641 1087 L450 1087 C618 1026 734 930 738 820 Z"/>
+    <path id="i" d="M852 433 L891.5 383 L929 433 L929 880 C929 965 909 1040 879 1087 L682 1087 C793 1018 852 958 852 848 Z"/>
+  </defs>
+  <use href="#o" fill="url(#b)"/>
+  <use href="#i" fill="url(#g)"/>
+  <path d="M958 356 L999.5 309 L1041 356 L1041 900 C1041 962 1060 1032 1083 1087 L916 1087 C939 1032 958 962 958 900 Z" fill="url(#s)"/>
+  <g transform="translate(1999 0) scale(-1 1)"><use href="#o" fill="url(#b)"/><use href="#i" fill="url(#g)"/></g>
+</svg>

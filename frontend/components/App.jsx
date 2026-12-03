@@ -1,0 +1,748 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { buildUpdateRequest } from "./AddMore";
+import Confirm from "./Confirm";
+import Home from "./Home";
+import Icon from "./Icon";
+import { Ask, MeetingsWelcome, Notice, Reply, Welcome, Working } from "./Messages";
+import NotesPanel from "./NotesPanel";
+import Rail from "./Rail";
+import SignIn, { EMPTY_MANAGER, ROLES } from "./SignIn";
+import { api } from "@/lib/api";
+import { autoGrow, clockTime, formatDate, fromIso, isoDate, storage, toPlain, uid } from "@/lib/utils";
+
+const DEFAULT_SUB = "India time · dates without a year mean this year";
+const MEETINGS_SUB = "Your Granola meetings · India time";
+const EMPTY_NOTES = { title: "", summary: "", todos: [], extra: "" };
+// The "Write today's EOD" button: what the chat shows, and what the assistant receives.
+const EOD_DISPLAY = "Write a detailed EOD report from today’s emails and meetings.";
+const EOD_PROMPT =
+  "Write an in-detail EOD report for today from both the emails I received and the emails I sent today, and the " +
+  "meetings I attended today (read_day_emails returns both). Read every thread in full, including every earlier " +
+  "message quoted or forwarded inside an email, and include every work meeting, so no important detail is left " +
+  "out. Use my usual EOD format and send it to me for review with send_eod_report.";
+
+function readStoredManager() {
+  try { return { ...EMPTY_MANAGER, ...JSON.parse(storage.get("manager") || "{}") }; } catch { return EMPTY_MANAGER; }
+}
+
+export default function App() {
+  // session
+  const [userId, setUserId] = useState("");
+  const [sessionId, setSessionId] = useState(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [signinError, setSigninError] = useState("");
+  const [signinStep, setSigninStep] = useState("loading"); // loading | email | verify | connect | role
+  const [steps, setSteps] = useState([]);
+  const [role, setRole] = useState(() => storage.get("role") || "");
+  const [roles, setRoles] = useState(ROLES);
+  const [manager, setManager] = useState(readStoredManager); // { has_manager, manager_email }; Cc on EOD reports
+  const [apps, setApps] = useState([]); // connected apps: [{ slug, name, connected, optional }]
+  const [eod, setEod] = useState({ to: [], cc: [] }); // fixed EOD recipients (from the server); manager is added to To
+
+  // workspace picked after sign-in: null (the Meetings / EOD chooser) | "meetings" | "eod"
+  const [mode, setMode] = useState(null);
+  const [upcoming, setUpcoming] = useState({ loading: false, meetings: null, sources: {}, error: "" });
+  const [trackerOpened, setTrackerOpened] = useState(false); // keep the tracker page loaded once it has been opened
+  const [pendingMode, setPendingMode] = useState(null); // workspace to reopen after connecting an app
+  const [connecting, setConnecting] = useState(false);
+
+  // conversation
+  const [items, setItems] = useState([]); // { id, kind: "ask" | "reply" | "confirm" | "error", ... }
+  const [busy, setBusy] = useState(false);
+  const [topic, setTopic] = useState({ title: "New conversation", sub: DEFAULT_SUB });
+  const [activeDay, setActiveDay] = useState(null);
+  const [text, setText] = useState("");
+
+  // panels
+  const [railOpen, setRailOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notes, setNotes] = useState(EMPTY_NOTES);
+  const [notesFocus, setNotesFocus] = useState(0);
+  const [toastMsg, setToastMsg] = useState("");
+  const [leaveDays, setLeaveDays] = useState(() => new Set()); // YYYY-MM-DD strings
+  const [holidays, setHolidays] = useState(() => new Map()); // YYYY-MM-DD -> name (company-wide)
+
+  const sessionRef = useRef(null); // session of the conversation on screen
+  const modeRef = useRef(null);
+  // Each workspace keeps its own conversation: mode -> Promise<session_id>, and mode -> { items, topic, activeDay }.
+  const sessions = useRef({});
+  const views = useRef({});
+  const busyRef = useRef(false);
+  const threadRef = useRef(null);
+  const inputRef = useRef(null);
+  const toastTimer = useRef(0);
+
+  const toast = useCallback((m) => {
+    setToastMsg(m);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToastMsg(""), 2400);
+  }, []);
+
+  const push = (item) => setItems((all) => [...all, { id: uid(), ...item }]);
+
+  // ---------- sign in ----------
+  /** Ask the server where this email stands and move to the matching step. Returns true when the app is ready. */
+  const signIn = useCallback(async (email, { keepError = false, role: chosen, manager: mgr } = {}) => {
+    setSigningIn(true);
+    if (!keepError) setSigninError("");
+    try {
+      const res = await api.startSession(email, chosen, mgr);
+      setUserId(res.user_id);
+      storage.set("userId", res.user_id);
+      if (res.eod_to) setEod({ to: res.eod_to, cc: res.eod_cc || [] });
+      if (res.status === "ready") {
+        sessionRef.current = res.session_id;
+        setSessionId(res.session_id);
+        if (res.apps) setApps(res.apps);
+        if (res.role) setRole(res.role);
+        setManager({ has_manager: res.has_manager, manager_email: res.manager_email || "" });
+        storage.remove("role"); // saved on the server now
+        storage.remove("manager");
+        return true;
+      }
+      if (res.status === "choose_role") {
+        if (res.roles?.length) setRoles(res.roles);
+        setSigninStep("role");
+        return false;
+      }
+      if (res.status === "choose_manager") {
+        setSigninStep("manager");
+        return false;
+      }
+      setSteps(res.steps || []);
+      setSigninStep(res.status === "sign_in" ? "verify" : "connect");
+    } catch (e) {
+      setSigninError(e.message);
+      setSigninStep("email");
+    } finally {
+      setSigningIn(false);
+    }
+    return false;
+  }, []);
+
+  /** Optional apps (e.g. Granola) from the rail: same hosted sign-in, then back to the same workspace. */
+  async function connectOptionalApp(toolkit) {
+    setConnecting(true);
+    try {
+      const { redirect_url } = await api.connect(userId, toolkit, role, manager);
+      if (mode) storage.set("returnMode", mode); // reopen this workspace when the sign-in sends us back
+      window.location.assign(redirect_url);
+    } catch (e) {
+      setConnecting(false);
+      toast(e.message);
+    }
+  }
+
+  async function connectApp(toolkit) {
+    setSigningIn(true);
+    setSigninError("");
+    try {
+      // the role rides along and is saved once Google sign-in proves the email is theirs
+      const { redirect_url } = await api.connect(userId, toolkit, role, manager);
+      window.location.assign(redirect_url); // Composio's hosted sign-in; it sends the browser back to us
+    } catch (e) {
+      setSigninError(e.message);
+      setSigningIn(false);
+    }
+  }
+
+  // On load: read the result of a sign-in redirect, then resume with this device's account.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("auth_error");
+    // Keep Next.js's own history state: replacing it with null makes Next's router try to sync, which throws
+    // ("Router action dispatched before initialization") and leaves a blank page when it isn't ready yet.
+    if (params.toString()) window.history.replaceState(window.history.state, "", window.location.pathname);
+    const back = storage.get("returnMode"); // coming back from connecting an app (e.g. Granola)
+    storage.remove("returnMode");
+    if (back === "meetings" || back === "eod" || back === "tracker") setPendingMode(back);
+    const typed = storage.get("userId") || "";
+    if (err) {
+      setSigninError(
+        {
+          mismatch: `You signed in to Google as ${params.get("got") || "a different account"}, which doesn’t match ${typed || "the email you entered"}. Sign in with the Google account for that address.`,
+          expired: "That sign-in link expired. Please try again.",
+          not_connected: "Google sign-in wasn’t completed. Please try again.",
+          failed: "Something went wrong while signing you in. Please try again.",
+        }[err] || "Sign-in didn’t work. Please try again.",
+      );
+    }
+    (async () => {
+      let me = null;
+      try {
+        const info = await api.me();
+        me = info.user_id;
+        if (info.roles?.length) setRoles(info.roles);
+        if (info.role) setRole(info.role);
+        if (info.eod_to) setEod({ to: info.eod_to, cc: info.eod_cc || [] });
+      } catch { /* server down: show the email step */ }
+      const email = me || typed;
+      setUserId(email);
+      if (email && (me || err)) await signIn(email, { keepError: Boolean(err) });
+      else setSigninStep("email");
+    })();
+  }, [signIn]);
+
+  async function switchUser() {
+    try { await api.logout(); } catch { /* signed out locally anyway */ }
+    storage.remove("userId");
+    storage.remove("role");
+    storage.remove("manager");
+    storage.remove("returnMode");
+    window.location.assign("/");
+  }
+
+  const freshTopic = (m) => ({ title: "New conversation", sub: m === "meetings" ? MEETINGS_SUB : DEFAULT_SUB });
+
+  /** A new server session for workspace `m`, started in the background (the UI never waits for it). */
+  function startSession(m) {
+    const p = api.startSession(userId).then((res) => {
+      if (res.status !== "ready") {
+        window.location.assign("/");
+        throw new Error("Please sign in again.");
+      }
+      return res.session_id;
+    });
+    p.catch(() => { if (sessions.current[m] === p) delete sessions.current[m]; }); // retried on the next send
+    sessions.current[m] = p;
+    return p;
+  }
+
+  /** Session of the workspace on screen; waits only if it is still starting. */
+  async function currentSession() {
+    const m = modeRef.current;
+    const id = await (sessions.current[m] || startSession(m));
+    if (modeRef.current === m) {
+      sessionRef.current = id;
+      setSessionId(id);
+    }
+    return id;
+  }
+
+  /** Open a workspace (from the chooser or the rail switch). Instant: each workspace keeps its conversation. */
+  function openMode(next) {
+    if (busyRef.current || next === modeRef.current) return;
+    if (next === "tracker" && !isRM) return; // the Client Tracker is for Relationship Managers only
+    const prev = modeRef.current;
+    const chat = next !== "tracker"; // the tracker is its own page: no conversation, no session
+    if (!prev) {
+      // the session made at sign-in goes to the first chat workspace opened
+      sessions.current[chat ? next : "eod"] = Promise.resolve(sessionRef.current);
+    } else if (prev !== "tracker") {
+      views.current[prev] = { items, topic, activeDay };
+    }
+    if (chat) {
+      const view = views.current[next];
+      setItems(view?.items || []);
+      setTopic(view?.topic || freshTopic(next));
+      setActiveDay(view?.activeDay || null);
+      if (!sessions.current[next]) startSession(next);
+    } else {
+      setTrackerOpened(true);
+      setNotesOpen(false); // notes belong to the chat workspaces
+    }
+    modeRef.current = next;
+    setMode(next);
+    setRailOpen(false);
+  }
+
+  function newChat() {
+    if (busyRef.current) return;
+    startSession(modeRef.current);
+    setItems([]);
+    setActiveDay(null);
+    setTopic(freshTopic(modeRef.current));
+    setRailOpen(false);
+  }
+
+  // Back from connecting an app: reopen that workspace once the session is ready.
+  useEffect(() => {
+    if (sessionId && pendingMode && !modeRef.current) {
+      setPendingMode(null);
+      openMode(pendingMode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, pendingMode]);
+
+  // ---------- upcoming meetings (Meetings rail) ----------
+  const loadUpcoming = useCallback(async (refresh = false) => {
+    setUpcoming((u) => ({ ...u, loading: true, error: "" }));
+    try {
+      const res = await api.upcoming(refresh);
+      setUpcoming({ loading: false, meetings: res.meetings, sources: res.sources || {}, error: "" });
+    } catch (e) {
+      setUpcoming((u) => ({ ...u, loading: false, error: e.message }));
+    }
+  }, []);
+
+  // Fetched the first time the Meetings workspace opens (the server caches it for a few minutes).
+  useEffect(() => {
+    if (sessionId && mode === "meetings" && upcoming.meetings === null && !upcoming.loading) loadUpcoming();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, mode]);
+
+  /** Click on an upcoming meeting: a short prep brief from past Granola meetings and related emails. */
+  function prepMeeting(m) {
+    const start = new Date(m.start);
+    const when = m.all_day
+      ? formatDate(start, { weekday: "long", day: "numeric", month: "long" })
+      : `${formatDate(start, { weekday: "long", day: "numeric", month: "long" })}, ${clockTime(start)}`;
+    setTopic({ title: `Prep · ${m.title}`, sub: when });
+    setActiveDay(null);
+    setRailOpen(false);
+    send(
+      `Prepare me for my upcoming meeting "${m.title}" on ${when} (IST)` +
+        (m.organizer ? `, organised by ${m.organizer}` : "") +
+        `. Find the calendar invite email for it in Gmail to see who is attending and the agenda. Then look for my ` +
+        `earlier Granola meetings with the same people or on the same topic, and recent emails about it. Give me: ` +
+        `who's attending, the purpose/agenda, what was discussed and decided before, open action items, and points ` +
+        `I should raise. Say clearly if you found no earlier meetings or emails.`,
+      `Prepare me for "${m.title}" on ${when}.`,
+    );
+  }
+
+  // ---------- client folders (Relationship Managers, Meetings rail) ----------
+  const isRM = role === "Relationship Manager";
+  const [clientData, setClientData] = useState({ loading: false, data: null, error: "" });
+
+  const loadClients = useCallback(async (refresh = false) => {
+    setClientData((c) => ({ ...c, loading: true, error: "" }));
+    try {
+      setClientData({ loading: false, data: await api.clients(refresh), error: "" });
+    } catch (e) {
+      setClientData((c) => ({ ...c, loading: false, error: e.message }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionId && isRM && mode === "meetings" && clientData.data === null && !clientData.loading) loadClients();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, mode, isRM]);
+
+  const statusWord = (c) => (c.status === "existing" ? "existing client" : "prospect");
+
+  /** All meetings with one client: a running summary from Granola and the Upcoming list. */
+  function summarizeClient(c) {
+    setTopic({ title: c.name, sub: c.status === "existing" ? "Existing client" : "Prospect" });
+    setActiveDay(null);
+    setRailOpen(false);
+    const list = c.meetings.map((m) => `- "${m.title}" on ${new Date(m.start).toLocaleString("en-IN")}` +
+      `${m.kind === "upcoming" ? " (upcoming)" : ""}${m.granola_id ? ` [Granola meeting id ${m.granola_id}]` : ""}`);
+    send(
+      `Summarize my relationship with ${c.name} (${statusWord(c)}${c.family_id ? `, family ID ${c.family_id}` : ""}` +
+        `${c.aum ? `, AUM ${c.aum}` : ""}) from these meetings:\n${list.join("\n")}\n\nUse Granola's notes and ` +
+        `summaries for the past meetings. Give me: what we discussed over time, decisions, open action items with ` +
+        `owners, their concerns or interests, and what to do next${c.meetings.some((m) => m.kind === "upcoming")
+          ? ", including how to prepare for the upcoming meeting" : ""}.`,
+      `Summarize my meetings with ${c.name}.`,
+    );
+  }
+
+  /** One past meeting from a client folder: Granola's notes and summary. */
+  function openClientMeeting(c, m) {
+    if (m.kind === "upcoming") { prepMeeting(m); return; }
+    const d = new Date(m.start);
+    setTopic({ title: m.title, sub: `${c.name} · ${formatDate(d, { day: "numeric", month: "long", year: "numeric" })}` });
+    setActiveDay(null);
+    setRailOpen(false);
+    send(
+      `Summarize my Granola meeting "${m.title}" on ${d.toLocaleString("en-IN")}` +
+        `${m.granola_id ? ` (meeting id ${m.granola_id})` : ""} with ${c.name} (${statusWord(c)}). Give the ` +
+        `attendees, a short summary, decisions, action items with owners, and follow-ups for the client.`,
+      `Summarize "${m.title}" with ${c.name}.`,
+    );
+  }
+
+  // ---------- turns ----------
+  const handleTurn = (turn) => {
+    if (turn.status === "needs_approval") push({ kind: "confirm", approvals: turn.approvals });
+    else push({ kind: "reply", reply: turn.reply, todos: turn.todos || [], time: clockTime() });
+  };
+
+  async function run(call) {
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      handleTurn(await call());
+    } catch (e) {
+      push({ kind: "error", message: e.message });
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+      inputRef.current?.focus();
+    }
+  }
+
+  /** `display` is what appears in the chat; `message` is what the assistant receives (they differ for shortcuts). */
+  function send(message, display = message) {
+    const m = message.trim();
+    if (!m || busyRef.current || !sessionId) return;
+    push({ kind: "ask", text: display.trim() });
+    run(async () => api.chat(await currentSession(), m));
+  }
+
+  function addMoreToDraft(points) {
+    send(buildUpdateRequest(points), `Add to the email:\n${points.map((p) => `• ${p}`).join("\n")}`);
+  }
+
+  /** EOD for today (the EOD button) or for a day picked in the rail (iso = YYYY-MM-DD). */
+  function writeEod(iso) {
+    const today = isoDate(new Date());
+    const day = iso && iso !== today ? iso : null;
+    const d = day ? fromIso(day) : new Date();
+    const long = formatDate(d, { day: "numeric", month: "long", year: "numeric" });
+    setTopic({
+      title: day ? `EOD · ${formatDate(d, { weekday: "short", day: "numeric", month: "short" })}` : "Today’s EOD",
+      sub: long,
+    });
+    setActiveDay(day || today);
+    setRailOpen(false);
+    if (!day) {
+      send(EOD_PROMPT, EOD_DISPLAY);
+      return;
+    }
+    send(
+      `Write an in-detail EOD report for ${long} from both the emails I received and the emails I sent on that day, ` +
+        `and the meetings I attended that day (call read_day_emails for ${day}; it returns both). Read every thread ` +
+        `in full, including every earlier message quoted or forwarded inside an email, and include every work ` +
+        `meeting, so no important detail is left out. The report is for ${long}, not today: use ` +
+        `that date in the subject and write the intro as "Please find below the detailed update on my work and ` +
+        `progress for ${long}." Use my usual EOD format and send it to me for review with send_eod_report.`,
+      `Write a detailed EOD report for ${long} from that day’s emails and meetings.`,
+    );
+  }
+
+  /** Summary of the Granola meetings on one day (iso = YYYY-MM-DD), from the Meetings rail. */
+  function summarizeMeetings(iso) {
+    const today = isoDate(new Date());
+    const d = fromIso(iso);
+    const long = formatDate(d, { day: "numeric", month: "long", year: "numeric" });
+    setTopic({
+      title: iso === today ? "Today’s meetings" : `Meetings · ${formatDate(d, { weekday: "short", day: "numeric", month: "short" })}`,
+      sub: long,
+    });
+    setActiveDay(iso);
+    setRailOpen(false);
+    send(
+      `Summarize all my Granola meetings on ${long} (${iso}). For each meeting give the title, time (IST), attendees, ` +
+        `a short summary, the decisions made and the action items with owners. If there were no meetings that day, ` +
+        `say so in one line.`,
+      `Summarize my meetings on ${long}.`,
+    );
+  }
+
+  async function saveManager(next) {
+    const res = await api.setManager(next); // throws with a readable message
+    setManager({ has_manager: res.has_manager, manager_email: res.manager_email || "" });
+    toast(res.has_manager ? `${res.manager_email} will be in Cc on your EODs` : "No manager in Cc");
+  }
+
+  const sessionGetter = useRef(currentSession);
+  sessionGetter.current = currentSession; // latest closure (userId), while `approve` itself stays stable
+  const approve = useCallback((decisions) => {
+    run(async () => api.approve(await sessionGetter.current(), decisions));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------- notes ----------
+  function addToNotes(markdown) {
+    const reply = toPlain(markdown);
+    setNotes((n) => ({
+      ...n,
+      title: n.title.trim() ? n.title : topic.title === "New conversation" ? "Email notes" : topic.title,
+      summary: n.summary.trim() && n.summary.trim() !== reply ? `${n.summary.trim()}\n\n---\n\n${reply}` : reply,
+    }));
+    setNotesOpen(true);
+    setNotesFocus((k) => k + 1);
+  }
+
+  function copy(reply) {
+    navigator.clipboard.writeText(reply).then(() => toast("Copied"), () => toast("Couldn't copy"));
+  }
+
+  // ---------- leave ----------
+  // Load leave days around today once signed in (past 6 months, next 6 months).
+  useEffect(() => {
+    if (!sessionId) return;
+    const now = new Date();
+    const start = isoDate(new Date(now.getFullYear(), now.getMonth() - 6, 1));
+    const end = isoDate(new Date(now.getFullYear(), now.getMonth() + 7, 0));
+    api.leaveList(start, end).then((r) => setLeaveDays(new Set(r.leave))).catch(() => {});
+    loadHolidays();
+  }, [sessionId]);
+
+  function loadHolidays() {
+    const now = new Date();
+    const start = isoDate(new Date(now.getFullYear() - 1, 0, 1));
+    const end = isoDate(new Date(now.getFullYear() + 1, 11, 31));
+    api.holidays(start, end)
+      .then((r) => setHolidays(new Map(r.holidays.map((h) => [h.date, h.name]))))
+      .catch(() => {});
+  }
+
+  async function uploadHolidays(file) {
+    const res = await api.uploadHolidays(file); // throws with a readable message
+    loadHolidays();
+    toast(`Loaded ${res.count} holidays for ${res.years.join(", ")}`);
+    return res;
+  }
+
+  async function toggleLeave(iso, on) {
+    setLeaveDays((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(iso); else next.delete(iso);
+      return next;
+    });
+    try {
+      await api.setLeave(iso, on);
+      const label = formatDate(fromIso(iso), { day: "numeric", month: "short" });
+      toast(on ? `${label} marked as leave` : `${label} is no longer leave`);
+    } catch (e) {
+      setLeaveDays((prev) => {  // undo on failure
+        const next = new Set(prev);
+        if (on) next.delete(iso); else next.add(iso);
+        return next;
+      });
+      toast(e.message);
+    }
+  }
+
+  // ---------- effects ----------
+  useEffect(() => {
+    document.body.classList.toggle("notes-open", notesOpen);
+    document.body.classList.toggle("rail-open", railOpen);
+  }, [notesOpen, railOpen]);
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") setNotesOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    const t = threadRef.current;
+    if (t) t.scrollTo({ top: t.scrollHeight, behavior: "smooth" });
+  }, [items, busy]);
+
+  useEffect(() => autoGrow(inputRef.current), [text]);
+
+  useEffect(() => {
+    if (sessionId && mode) inputRef.current?.focus();
+  }, [sessionId, mode]);
+
+  // ---------- render ----------
+  if (!sessionId) {
+    return (
+      <>
+        <SignIn
+          step={signinStep}
+          email={userId}
+          steps={steps}
+          busy={signingIn}
+          error={signinError}
+          role={role}
+          roles={roles}
+          manager={manager}
+          eod={eod}
+          onEmail={(email, chosen, mgr) => {
+            setRole(chosen);
+            setManager(mgr);
+            storage.set("role", chosen); // survives the trip to Google and back
+            storage.set("manager", JSON.stringify(mgr));
+            signIn(email, { role: chosen, manager: mgr });
+          }}
+          onManager={(mgr) => {
+            setManager(mgr);
+            signIn(userId, { manager: mgr });
+          }}
+          onRole={(chosen) => {
+            setRole(chosen);
+            signIn(userId, { role: chosen });
+          }}
+          onConnect={connectApp}
+          onBack={switchUser}
+        />
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </>
+    );
+  }
+
+  const granola = apps.find((a) => a.slug.includes("granola"));
+  const meetings = mode === "meetings";
+  const tracker = mode === "tracker";
+
+  if (!mode) {
+    return (
+      <>
+        <Home userId={userId} granola={granola} showTracker={isRM} onPick={openMode} onSwitchUser={switchUser} />
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </>
+    );
+  }
+
+  const openTodos = notes.todos.filter((t) => !t.done).length;
+  // "More to say?" only on the latest reply, so the update always applies to the draft just written.
+  const lastReplyId = [...items].reverse().find((it) => it.kind === "reply")?.id;
+
+  return (
+    <>
+      <div className="shell">
+        <Rail
+          userId={userId}
+          role={role}
+          activeDay={activeDay}
+          leaveDays={leaveDays}
+          onToggleLeave={toggleLeave}
+          holidays={holidays}
+          onUploadHolidays={uploadHolidays}
+          manager={manager}
+          eod={eod}
+          onSetManager={saveManager}
+          busy={busy}
+          mode={mode}
+          onMode={openMode}
+          onMeetings={summarizeMeetings}
+          upcomingMeetings={upcoming}
+          onRefreshUpcoming={() => loadUpcoming(true)}
+          onPrepMeeting={prepMeeting}
+          clientFolders={isRM ? {
+            ...clientData,
+            onRefresh: () => loadClients(true),
+            onClient: summarizeClient,
+            onMeeting: openClientMeeting,
+          } : null}
+          onNewChat={newChat}
+          onEod={writeEod}
+          onSwitchUser={switchUser}
+          apps={apps}
+          onConnectApp={connectOptionalApp}
+        />
+        <div className="scrim" onClick={() => setRailOpen(false)} />
+
+        <main className="stage" hidden={tracker}>
+          <header className="stage-head">
+            <button className="icon-btn only-narrow" type="button" aria-label="Open days" onClick={() => setRailOpen(true)}>
+              <Icon name="menu" />
+            </button>
+            <div className="stage-title">
+              <span id="stageTitle">{topic.title}</span>
+              <span className="stage-sub">{topic.sub}</span>
+            </div>
+            <button className="btn btn-quiet btn-sm" type="button" onClick={() => setNotesOpen((o) => !o)}>
+              <span>Notes</span>
+              {openTodos > 0 && <span className="count">{openTodos}</span>}
+            </button>
+          </header>
+
+          <div className="thread" ref={threadRef}>
+            <div className="thread-inner">
+              {items.length === 0 && (meetings ? (
+                <MeetingsWelcome
+                  busy={busy}
+                  connected={Boolean(granola?.connected)}
+                  connecting={connecting}
+                  onPick={send}
+                  onConnect={() => granola
+                    ? connectOptionalApp(granola.slug)
+                    : toast("Granola isn’t set up on the server: add granola_mcp to COMPOSIO_OPTIONAL_TOOLKITS.")}
+                />
+              ) : (
+                <Welcome busy={busy} onPick={send} onEod={() => writeEod()} />
+              ))}
+              {items.map((it) => {
+                if (it.kind === "ask") return <Ask key={it.id} text={it.text} />;
+                if (it.kind === "error") return <Notice key={it.id} message={it.message} />;
+                if (it.kind === "confirm") return <Confirm key={it.id} approvals={it.approvals} onSubmit={approve} />;
+                return (
+                  <Reply
+                    key={it.id}
+                    reply={it.reply}
+                    todos={it.todos}
+                    time={it.time}
+                    busy={busy}
+                    onAddToNotes={() => addToNotes(it.reply)}
+                    onCopy={() => copy(it.reply)}
+                    onAddMore={it.id === lastReplyId ? addMoreToDraft : undefined}
+                  />
+                );
+              })}
+              {busy && <Working />}
+            </div>
+          </div>
+
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send(text);
+              setText("");
+            }}
+          >
+            {!meetings && items.length > 0 && ( // the welcome screen already has the big "Write today's EOD" card
+              <div className="composer-actions">
+                <button className="eod-btn" type="button" disabled={busy} onClick={() => writeEod()}>
+                  <Icon name="mail" />
+                  <span>Write today’s EOD</span>
+                </button>
+              </div>
+            )}
+            <div className="composer-box">
+              <textarea
+                ref={inputRef}
+                rows={1}
+                placeholder={meetings ? "Ask about your meetings…" : "Ask about your email…"}
+                aria-label="Message"
+                value={text}
+                disabled={busy}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.currentTarget.form.requestSubmit();
+                  }
+                }}
+              />
+              <button className="send" type="submit" aria-label="Send" disabled={busy}>
+                <Icon name="send" />
+              </button>
+            </div>
+            <p className="composer-hint">
+              <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line
+            </p>
+          </form>
+        </main>
+
+        {trackerOpened && (
+          <main className="stage stage-tracker" hidden={!tracker} aria-label="Client Tracker">
+            <header className="stage-head">
+              <button className="icon-btn only-narrow" type="button" aria-label="Open menu" onClick={() => setRailOpen(true)}>
+                <Icon name="menu" />
+              </button>
+              <div className="stage-title">
+                <span id="stageTitle">Client Tracker</span>
+                <span className="stage-sub">Follow-ups, reviews, reminders and references · saved to your account</span>
+              </div>
+            </header>
+            {/* same origin: the page reads and saves /api/tracker with the sign-in cookie (only this user's data) */}
+            <iframe className="tracker-frame" src="/tracker/index.html" title="Client Tracker" />
+          </main>
+        )}
+
+        <NotesPanel
+          open={notesOpen}
+          notes={notes}
+          setNotes={setNotes}
+          focusKey={notesFocus}
+          sessionId={sessionId}
+          busy={busy}
+          onClose={() => setNotesOpen(false)}
+          onShare={(m) => send(m)}
+          toast={toast}
+        />
+      </div>
+      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+    </>
+  );
+}
