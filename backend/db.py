@@ -1,4 +1,13 @@
-"""Storage for the app (users, signed-in devices, connections, conversations, notes, memory).
+"""Storage for the app (users, signed-in devices, connections, conversations, memory, summaries).
+
+Azure SQL Database (SQL Server in Azure): set in .env
+    DB_BACKEND=azuresql
+    AZURE_SQL_SERVER=<name>.database.windows.net
+    AZURE_SQL_DATABASE=armspace
+    AZURE_SQL_AUTH=sql                (or ActiveDirectoryMsi / ActiveDirectoryServicePrincipal / ActiveDirectoryInteractive)
+    AZURE_SQL_USER=...
+    AZURE_SQL_PASSWORD=...
+Needs Microsoft "ODBC Driver 18 for SQL Server" and pyodbc. Copy existing data with migrate_to_azure.py.
 
 Cloudflare D1 (for testing): set in .env
     DB_BACKEND=d1
@@ -25,10 +34,11 @@ from urllib.parse import quote_plus
 from dotenv import load_dotenv
 from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, MetaData, String, Table, Text,
-    UniqueConstraint, create_engine, text,
+    UniqueConstraint, create_engine, event, text,
 )
+from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine
 
 load_dotenv()
 
@@ -36,8 +46,19 @@ metadata = MetaData()
 
 # Roles people pick at sign-in. Used later to tailor the assistant per role.
 ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales"]
-LongText = Text().with_variant(MEDIUMTEXT(), "mysql")  # up to 16 MB in MySQL
-Email = String(320)
+# SQL Server's VARCHAR can't hold non-Latin text with the default collation, so text columns are NVARCHAR there.
+LongText = Text().with_variant(MEDIUMTEXT(), "mysql").with_variant(mssql.NVARCHAR(None), "mssql")  # NVARCHAR(MAX)
+UText = Text().with_variant(mssql.NVARCHAR(None), "mssql")  # Text, Unicode on SQL Server
+Day = Date().with_variant(mssql.DATE(), "mssql")
+Stamp = DateTime().with_variant(mssql.DATETIME2(), "mssql")  # SQL Server's DATETIME rounds to 3 ms
+
+
+def Str(length: int) -> String:
+    """String(length), NVARCHAR on SQL Server."""
+    return String(length).with_variant(mssql.NVARCHAR(length), "mssql")
+
+
+Email = Str(320)
 
 
 def utcnow() -> datetime:
@@ -47,40 +68,40 @@ def utcnow() -> datetime:
 users = Table(
     "users", metadata,
     Column("id", Email, primary_key=True),  # the user's verified email, lower-case
-    Column("created_at", DateTime, nullable=False, default=utcnow),
-    Column("last_login_at", DateTime),
-    Column("role", String(64)),  # one of ROLES; set at sign-in
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    Column("last_login_at", Stamp),
+    Column("role", Str(64)),  # one of ROLES; set at sign-in
     # EOD reports go To: the reporting manager (if any) + eod.EOD_TO, Cc: eod.EOD_CC.
     Column("has_manager", Boolean),  # NULL = not asked yet, False = no reporting manager
     Column("manager_email", Email),
-    Column("display_name", String(255)),  # how they sign emails/EODs; read from their sent mail, or told to the assistant
+    Column("display_name", Str(255)),  # how they sign emails/EODs; read from their sent mail, or told to the assistant
     mysql_charset="utf8mb4",
 )
 
 devices = Table(
     "devices", metadata,
-    Column("token_hash", String(64), primary_key=True),  # SHA-256 of the cookie; the raw token is never stored
+    Column("token_hash", Str(64), primary_key=True),  # SHA-256 of the cookie; the raw token is never stored
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
-    Column("created_at", DateTime, nullable=False, default=utcnow),
-    Column("last_seen_at", DateTime),
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    Column("last_seen_at", Stamp),
     mysql_charset="utf8mb4",
 )
 
 connected_accounts = Table(
     "connected_accounts", metadata,
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("toolkit", String(64), primary_key=True),
-    Column("account_id", String(128), nullable=False),  # Composio connected account id
-    Column("verified_at", DateTime, nullable=False, default=utcnow),
+    Column("toolkit", Str(64), primary_key=True),
+    Column("account_id", Str(128), nullable=False),  # Composio connected account id
+    Column("verified_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
 conversations = Table(
     "conversations", metadata,
-    Column("id", String(32), primary_key=True),
+    Column("id", Str(32), primary_key=True),
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-    Column("title", String(255)),
-    Column("started_at", DateTime, nullable=False, default=utcnow),
+    Column("title", Str(255)),
+    Column("started_at", Stamp, nullable=False, default=utcnow),
     Index("ix_conversations_user_started", "user_id", "started_at"),
     mysql_charset="utf8mb4",
 )
@@ -88,24 +109,11 @@ conversations = Table(
 messages = Table(
     "messages", metadata,
     Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
-    Column("conversation_id", String(32), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True),
-    Column("role", String(16), nullable=False),  # "user" | "assistant"
+    Column("conversation_id", Str(32), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("role", Str(16), nullable=False),  # "user" | "assistant"
     Column("content", LongText, nullable=False),
     Column("todos", JSON),
-    Column("created_at", DateTime, nullable=False, default=utcnow),
-    mysql_charset="utf8mb4",
-)
-
-notes = Table(
-    "notes", metadata,
-    Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
-    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
-    Column("conversation_id", String(32), ForeignKey("conversations.id", ondelete="SET NULL")),
-    Column("title", String(255), nullable=False),
-    Column("summary", LongText),
-    Column("action_items", JSON),  # [{"text": ..., "done": bool}]
-    Column("notes", LongText),
-    Column("created_at", DateTime, nullable=False, default=utcnow),
+    Column("created_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -113,7 +121,7 @@ memories = Table(
     "memories", metadata,
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("content", LongText, nullable=False),  # the user's AGENTS.md
-    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -121,22 +129,22 @@ memories = Table(
 daily_summaries = Table(
     "daily_summaries", metadata,
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("summary_date", Date, primary_key=True),  # India date the emails arrived; shown as DD-MM-YYYY
+    Column("summary_date", Day, primary_key=True),  # India date the emails arrived; shown as DD-MM-YYYY
     Column("summary", LongText, nullable=False),
-    Column("source", String(16), nullable=False, default="chat"),  # "chat" (user asked) | "auto" (nightly job)
-    Column("created_at", DateTime, nullable=False, default=utcnow),
-    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    Column("source", Str(16), nullable=False, default="chat"),  # "chat" (user asked) | "auto" (nightly job)
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
 monthly_summaries = Table(
     "monthly_summaries", metadata,
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("month", Date, primary_key=True),  # first day of the month, e.g. 2026-11-01 for November 2026
+    Column("month", Day, primary_key=True),  # first day of the month, e.g. 2026-11-01 for November 2026
     Column("summary", LongText, nullable=False),  # consolidated from that month's daily summaries
     Column("days_included", Integer, nullable=False),
-    Column("created_at", DateTime, nullable=False, default=utcnow),
-    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -144,19 +152,19 @@ monthly_summaries = Table(
 leave_days = Table(
     "leave_days", metadata,
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-    Column("leave_date", Date, primary_key=True),  # a day the user was/is on leave: skipped for summaries & reports
-    Column("created_at", DateTime, nullable=False, default=utcnow),
+    Column("leave_date", Day, primary_key=True),  # a day the user was/is on leave: skipped for summaries & reports
+    Column("created_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
 
 holidays = Table(
     "holidays", metadata,  # company-wide: the same for every user
-    Column("holiday_date", Date, primary_key=True),
-    Column("name", String(255), nullable=False),
-    Column("source", String(255)),  # file it came from
+    Column("holiday_date", Day, primary_key=True),
+    Column("name", Str(255), nullable=False),
+    Column("source", Str(255)),  # file it came from
     Column("uploaded_by", Email),  # HR user who uploaded it (NULL = loaded from the holidays/ folder)
-    Column("created_at", DateTime, nullable=False, default=utcnow),
+    Column("created_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -166,7 +174,7 @@ tracker_data = Table(
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("data", LongText, nullable=False),  # {clients, details, interactions, meetings, reminders, references}
     Column("rev", Integer, nullable=False, default=1),  # bumps on every save; stops two tabs overwriting each other
-    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -174,30 +182,67 @@ tracker_data = Table(
 # BACKEND ONLY: never shown to advisors, not in the app's API and not reachable by the assistant (db_tools.TABLES).
 meeting_metadata = Table(
     "meeting_metadata", metadata,
-    Column("id", String(36), primary_key=True),  # the schema's meeting_id (UUID made by the backend)
+    Column("id", Str(36), primary_key=True),  # the schema's meeting_id (UUID made by the backend)
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),  # the RM
-    Column("source_meeting_id", String(64), nullable=False),  # Granola note id, e.g. not_pxa7y7cmx4egyr
-    Column("meeting_at", DateTime),  # UTC, naive
-    Column("meeting_title", String(500)),
-    Column("client_name", String(255)),  # from the client folders (list name or prospect name)
-    Column("client_status", String(16)),  # existing | prospect
-    Column("schema_version", String(32), nullable=False),
-    Column("llm_model_used", String(128)),
+    Column("source_meeting_id", Str(64), nullable=False),  # Granola note id, e.g. not_pxa7y7cmx4egyr
+    Column("meeting_at", Stamp),  # UTC, naive
+    Column("meeting_title", Str(500)),
+    Column("client_name", Str(255)),  # from the client folders (list name or prospect name)
+    Column("client_status", Str(16)),  # existing | prospect
+    Column("schema_version", Str(32), nullable=False),
+    Column("llm_model_used", Str(128)),
     Column("transcript_chars", Integer),
-    Column("status", String(16), nullable=False),  # ok | failed | skipped
-    Column("error", Text),
+    Column("status", Str(16), nullable=False),  # ok | failed | skipped
+    Column("error", UText),
     Column("data", LongText),  # the full metadata JSON, exactly in the schema's shape
-    Column("processed_at", DateTime, nullable=False, default=utcnow),
+    Column("processed_at", Stamp, nullable=False, default=utcnow),
     UniqueConstraint("user_id", "source_meeting_id", name="uq_meeting_metadata_source"),
     mysql_charset="utf8mb4",
 )
 
 
 def backend() -> str:
-    """'url' (DATABASE_URL set), 'd1' (Cloudflare D1, DB_BACKEND=d1) or 'mysql' (default)."""
+    """'url' (DATABASE_URL set), 'azuresql' (Azure SQL Database), 'd1' (Cloudflare D1) or 'mysql' (default)."""
     if os.getenv("DATABASE_URL"):
         return "url"
-    return "d1" if os.getenv("DB_BACKEND", "mysql").strip().lower() == "d1" else "mysql"
+    value = os.getenv("DB_BACKEND", "mysql").strip().lower()
+    if value in ("azuresql", "azure", "mssql", "sqlserver"):
+        return "azuresql"
+    return "d1" if value == "d1" else "mysql"
+
+
+def azure_sql_url() -> URL:
+    """pyodbc URL for Azure SQL Database from the AZURE_SQL_* settings."""
+    server = os.getenv("AZURE_SQL_SERVER", "").strip()
+    if not server:
+        raise RuntimeError("Set AZURE_SQL_SERVER (e.g. myserver.database.windows.net) in .env.")
+    server = server.removeprefix("tcp:")  # the portal's form "tcp:<name>.database.windows.net,1433" works too
+    server, _, port = server.partition(",")
+    if "." not in server:
+        server += ".database.windows.net"
+    parts = {
+        "Driver": "{" + os.getenv("AZURE_SQL_DRIVER", "ODBC Driver 18 for SQL Server") + "}",
+        "Server": f"tcp:{server},{port or os.getenv('AZURE_SQL_PORT', '1433')}",
+        "Database": os.getenv("AZURE_SQL_DATABASE", "armspace"),
+        "Encrypt": "yes",
+        "TrustServerCertificate": "no",
+        # serverless databases that auto-paused take up to a minute to wake up
+        "Connection Timeout": os.getenv("AZURE_SQL_TIMEOUT", "60"),
+    }
+    auth = os.getenv("AZURE_SQL_AUTH", "sql").strip()
+    user, password = os.getenv("AZURE_SQL_USER", ""), os.getenv("AZURE_SQL_PASSWORD", "")
+    if auth.lower() != "sql":
+        parts["Authentication"] = auth  # Entra ID: ActiveDirectoryMsi, ActiveDirectoryServicePrincipal, ...
+    if user:
+        parts["UID"] = user  # SQL login, Entra user, service principal's client id, or a user-assigned identity's id
+    if password:
+        parts["PWD"] = password  # SQL password or service principal secret
+
+    def value(v: str) -> str:
+        return "{" + v.replace("}", "}}") + "}" if any(ch in v for ch in ";{}= ") and not v.startswith("{") else v
+
+    odbc = ";".join(f"{k}={value(v)}" for k, v in parts.items())
+    return URL.create("mssql+pyodbc", query={"odbc_connect": odbc})
 
 
 def database_url() -> str:
@@ -219,6 +264,10 @@ def engine() -> Engine:
 
         # SQLite dialect, but every statement goes to Cloudflare D1 over HTTPS (see d1.py)
         eng = create_engine("sqlite://", module=d1, creator=d1.connect_from_env, poolclass=NullPool)
+    elif backend() == "azuresql":
+        # Azure closes idle connections after ~30 minutes: recycle earlier and test each one before use
+        eng = create_engine(azure_sql_url(), pool_pre_ping=True, pool_recycle=1200, pool_size=5, max_overflow=10)
+        event.listen(eng, "do_connect", _connect_with_retry)
     else:
         eng = create_engine(database_url(), pool_pre_ping=True, pool_recycle=1800, future=True)
     metadata.create_all(eng)  # creates missing tables; never drops or alters existing ones
@@ -226,12 +275,36 @@ def engine() -> Engine:
     return eng
 
 
+# Azure SQL errors that go away by themselves: a serverless database waking up from auto-pause (40613, login
+# timeouts 258), failovers and throttling. Connections are retried for about 90 seconds before giving up.
+TRANSIENT = ("40613", "40197", "40501", "49918", "49919", "49920", "10928", "10929", "4221", "(258)",
+             "Login timeout expired", "delay in login response", "not currently available")
+RETRY_WAITS = [5, 10, 15, 15, 15, 15, 15]
+
+
+def _connect_with_retry(dialect, conn_rec, cargs, cparams):
+    import logging
+    import time
+
+    for wait in [*RETRY_WAITS, None]:
+        try:
+            return dialect.loaded_dbapi.connect(*cargs, **cparams)
+        except dialect.loaded_dbapi.Error as e:
+            if wait is None or not any(m in str(e) for m in TRANSIENT):
+                raise
+            msg = f"Azure SQL isn't answering yet (waking up from auto-pause?); trying again in {wait}s"
+            logging.getLogger("db").warning(msg)
+            print(msg, flush=True)
+            time.sleep(wait)
+
+
 # Columns added after the first release: create_all doesn't add columns to existing tables, so do it here.
+# (table, column); the type comes from the table definition above, written in the database's own dialect.
 NEW_COLUMNS = [
-    ("users", "role", "VARCHAR(64) NULL"),
-    ("users", "has_manager", "BOOLEAN NULL"),
-    ("users", "manager_email", "VARCHAR(320) NULL"),
-    ("users", "display_name", "VARCHAR(255) NULL"),
+    ("users", "role"),
+    ("users", "has_manager"),
+    ("users", "manager_email"),
+    ("users", "display_name"),
 ]
 
 
@@ -239,10 +312,13 @@ def _add_missing_columns(eng: Engine) -> None:
     from sqlalchemy import inspect
 
     insp = inspect(eng)
+    quote = eng.dialect.identifier_preparer.quote
+    add = "ADD" if eng.dialect.name == "mssql" else "ADD COLUMN"  # T-SQL has no COLUMN keyword here
     with eng.begin() as c:
-        for table, column, ddl in NEW_COLUMNS:
+        for table, column in NEW_COLUMNS:
             if column not in {col["name"] for col in insp.get_columns(table)}:
-                c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+                ddl = metadata.tables[table].c[column].type.compile(dialect=eng.dialect)
+                c.execute(text(f"ALTER TABLE {quote(table)} {add} {quote(column)} {ddl} NULL"))
 
 
 def check() -> str:
@@ -253,6 +329,11 @@ def check() -> str:
                 version = c.execute(text("SELECT VERSION()")).scalar()
                 schema = c.execute(text("SELECT DATABASE()")).scalar()
                 return f"MySQL {version}, schema `{schema}`"
+            if engine().dialect.name == "mssql":
+                version = c.execute(text("SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(64))")).scalar()
+                edition = c.execute(text("SELECT CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128))")).scalar()
+                name = c.execute(text("SELECT DB_NAME()")).scalar()
+                return f"Azure SQL ({edition}, {version}), database [{name}]"
             if backend() == "d1":
                 # (D1 blocks sqlite_version() and similar functions, so only read the schema table)
                 tables = c.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table'")).scalar()
@@ -269,6 +350,21 @@ def check() -> str:
             elif "not found" in msg.lower() or "code 7404" in msg or "code 7500" in msg:
                 hint = " Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_D1_DATABASE_ID."
             raise RuntimeError(f"Could not connect to Cloudflare D1: {msg.rstrip('.')}.{hint}") from e
+        if backend() == "azuresql":
+            if "Client with IP address" in msg or "40615" in msg:
+                hint = (" This computer's IP isn't allowed: Azure portal -> SQL server -> Networking -> add a "
+                        "firewall rule for it (or allow Azure services, for an App Service).")
+            elif "Login failed" in msg or "18456" in msg:
+                hint = " Check AZURE_SQL_USER / AZURE_SQL_PASSWORD (or AZURE_SQL_AUTH for Entra ID)."
+            elif "40613" in msg or "not currently available" in msg:
+                hint = " The database is waking up (serverless auto-pause). Wait a minute and start again."
+            elif "Data source name not found" in msg or "Can't open lib" in msg:
+                hint = " Install Microsoft 'ODBC Driver 18 for SQL Server' (or set AZURE_SQL_DRIVER)."
+            elif "Cannot open database" in msg or "4060" in msg:
+                hint = " Check AZURE_SQL_DATABASE matches the database name exactly."
+            elif "No module named 'pyodbc'" in msg:
+                hint = " Run: pip install -r requirements.txt"
+            raise RuntimeError(f"Could not connect to Azure SQL: {msg.rstrip('.')}.{hint}") from e
         if "Access denied" in msg:
             hint = " Check MYSQL_USER and MYSQL_PASSWORD in .env."
         elif "Unknown database" in msg:

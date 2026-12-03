@@ -17,7 +17,8 @@ composio-agent-template/
 | `composio_setup.py` | Creates the Composio client and one session per user |
 | `connect.py` | Optional: connect an account from the terminal (the web app has its own sign-in) |
 | `auth.py` | Web sign-in: device cookies and the confirmed connection per user |
-| `db.py` | Database connection (Cloudflare D1 or MySQL) and table definitions |
+| `db.py` | Database connection (Azure SQL, Cloudflare D1 or MySQL) and table definitions |
+| `migrate_to_azure.py` | One-time copy of all MySQL or D1 data into Azure SQL Database |
 | `d1.py` | Cloudflare D1 driver: runs SQL over D1's HTTPS API for SQLAlchemy |
 | `migrate_to_d1.py` | One-time copy of all MySQL data into D1 |
 | `summaries.py` | Daily and monthly summaries: storage, the `month-summarizer` subagent, and the nightly/month-end job |
@@ -81,7 +82,7 @@ Each person signs in with their own Google account, and their memory, chats and 
 - **Summarize a day**: click a day in the left rail (the last 7 days are listed), or pick another date. Fill in "Only from" to limit it to one sender. You can also just type in the box at the bottom.
 - **Write today's EOD**: the big card on the welcome screen (and the chip above the message box) asks for a detailed EOD report from today's emails and meetings. If Granola is connected, `read_day_emails` also reads the day's Granola meetings (Granola's notes and AI summary of each) and turns every work meeting into the same notes as an email conversation, so the meetings are written into the EOD in the user's usual format (for Back Office: one table row per meeting, with the meeting's own start and end times). See [EOD reports](#eod-reports) below.
 - **Approvals**: before any send, share, delete, edit or upload, a "This needs your OK" block shows a preview of exactly what will happen (for an email: To, Subject and the message). Approve it, or Decline and say what should change.
-- **Notes**: click **Add to notes** under any reply. The Notes panel opens on the right with the summary as editable text, a to-do checklist and a free-text box. **Save notes** writes `backend/outputs/notes-<date>-<title>.md`. **Share with assistant** sends your version back so it uses it from now on.
+- **Notes**: click **Add to notes** under any reply. The Notes panel opens on the right with the summary as editable text, a to-do checklist and a free-text box. **Save notes** writes `backend/outputs/notes-<date>-<title>.md` (notes are kept as files only, not in the database). **Share with assistant** sends your version back so it uses it from now on.
 
 **Run it locally with one command** (live reload for the UI):
 ```bash
@@ -141,7 +142,33 @@ Reads run right away. Any write pauses with `Approve? [y/N]`. If you decline, yo
 - **Virtual filesystem**: `ls`, `read_file`, `write_file`, `edit_file`, `glob`, `grep` store scratch notes in the agent's state (the default `StateBackend`). Nothing touches your disk or your Drive. To use a real folder, pass `backend=FilesystemBackend(root_dir="./workspace")` in `build_agent`.
 - **Subagents**: the `task` tool starts `app-researcher` (defined in `agent.py`) or the built-in `general-purpose` subagent in a fresh context, so long email or file listings don't fill the main conversation. Subagents inherit the approval gate.
 
-## Database (Cloudflare D1 for testing, or MySQL)
+## Database (Azure SQL Database, Cloudflare D1 for testing, or MySQL)
+### Azure SQL Database
+The same tables, in SQL Server on Azure, reached with `pyodbc` and Microsoft's **ODBC Driver 18 for SQL Server** (Windows: [download](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server); Azure App Service for Linux already has it). Text columns are `NVARCHAR` so any language is stored correctly.
+
+1. Azure portal -> **SQL databases -> Create**. Create a new logical server (e.g. `armspace-sql`) with **SQL authentication** (or Microsoft Entra), and a database (e.g. `armspace`). *General Purpose, Serverless* is the cheapest to start; it pauses when idle and takes up to a minute to wake.
+2. Server -> **Networking**: add a firewall rule for your computer's IP. When the app runs on Azure (App Service), tick **Allow Azure services and resources to access this server**, or use a private endpoint.
+3. In `backend/.env`:
+   ```
+   DB_BACKEND=azuresql
+   AZURE_SQL_SERVER=armspace-sql.database.windows.net
+   AZURE_SQL_DATABASE=armspace
+   AZURE_SQL_AUTH=sql
+   AZURE_SQL_USER=...
+   AZURE_SQL_PASSWORD=...
+   ```
+   On Azure you can drop the password: give the App Service a managed identity, run `CREATE USER [<app-name>] FROM EXTERNAL PROVIDER; ALTER ROLE db_datareader ADD MEMBER [<app-name>]; ALTER ROLE db_datawriter ADD MEMBER [<app-name>]; ALTER ROLE db_ddladmin ADD MEMBER [<app-name>];` in the database, and set `AZURE_SQL_AUTH=ActiveDirectoryMsi`.
+4. `pip install -r backend/requirements.txt`, then copy your existing data (safe to run again, nothing is duplicated):
+   ```bash
+   cd backend
+   python migrate_to_azure.py              # from MySQL (MYSQL_* settings)
+   python migrate_to_azure.py --from d1    # or from Cloudflare D1 (CLOUDFLARE_* settings)
+   python migrate_to_azure.py --check      # only compare row counts
+   ```
+5. `python server.py` prints `Database: Azure SQL (...), database [armspace]`. Tables are created automatically.
+
+Differences from MySQL worth knowing: string comparisons are case-insensitive (the default collation). In the portal's **Query editor**, use T-SQL: `SELECT id, role, manager_email FROM users;`, `FORMAT(summary_date, 'dd-MM-yyyy')` instead of `DATE_FORMAT`, and `SELECT TOP 10 ...` instead of `LIMIT 10`.
+
 ### Cloudflare D1 (current, for testing)
 D1 is Cloudflare's SQL database (SQLite underneath). The app reaches it over Cloudflare's HTTPS API through `d1.py`, a small driver that lets SQLAlchemy's SQLite dialect run every existing query unchanged.
 
@@ -184,7 +211,6 @@ MYSQL_DATABASE=eod-automation
 | `devices` | Signed-in browsers. Only a SHA-256 hash of the cookie is stored, so the table can't be used to log in |
 | `connected_accounts` | The Composio connection each person confirmed per app; the assistant only uses these |
 | `conversations`, `messages` | Every chat and both sides of each turn |
-| `notes` | Notes and to-dos saved from the Notes panel |
 | `memories` | Each person's long-term memory (the AGENTS.md document) |
 | `daily_summaries` | One summary of each person's email per day. Key: (email, date) |
 | `monthly_summaries` | One consolidated summary per person per month, built from that month's daily rows. Key: (email, month) |
@@ -274,9 +300,9 @@ The assistant doesn't write raw SQL. It has three structured tools, always limit
 
 | Tool | What it does | Tables |
 |---|---|---|
-| `fetch_records` | Read rows with filters (`column`, `__gte`, `__lte`, `__gt`, `__lt`, `__contains`, `__in`), sorting and a limit (max 100) | `daily_summaries`, `monthly_summaries`, `notes`, `conversations`, `messages` |
-| `insert_record` | Add a row | `daily_summaries`, `monthly_summaries`, `notes` |
-| `update_records` | Change rows. **Asks for approval first**, showing what will change | `daily_summaries`, `monthly_summaries`, `notes` |
+| `fetch_records` | Read rows with filters (`column`, `__gte`, `__lte`, `__gt`, `__lt`, `__contains`, `__in`), sorting and a limit (max 100) | `daily_summaries`, `monthly_summaries`, `leave_days`, `conversations`, `messages` |
+| `insert_record` | Add a row | `daily_summaries`, `monthly_summaries` |
+| `update_records` | Change rows. **Asks for approval first**, showing what will change | `daily_summaries`, `monthly_summaries` |
 
 Sign-in tables (`users`, `devices`, `connected_accounts`) and `memories` are never reachable from these tools, and there is no delete. Dates can be given as `16-11-2026`, `16 nov` or `today`, and come back as `DD-MM-YYYY`. To allow another table or column, add it to `TABLES` in `db_tools.py`.
 
