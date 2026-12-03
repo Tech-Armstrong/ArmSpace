@@ -76,6 +76,14 @@ _sessions: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
+def _warm_agent(user_id: str) -> None:
+    """Build (and cache) the user's assistant ahead of their first message. Errors surface on that message."""
+    try:
+        agent_for(user_id)
+    except Exception as e:  # noqa: BLE001
+        print(f"Couldn't prepare the assistant for {user_id} yet: {e}")
+
+
 def agent_for(user_id: str):
     """One agent per user. Rebuilt when their saved sign-off name changes (it's part of the agent's instructions)."""
     name = auth.get_display_name(user_id)
@@ -134,6 +142,8 @@ def save_turn(s: dict, question: str, reply: str, todos: list) -> None:
 
 def run_turn(s: dict, payload) -> dict:
     """Invoke the agent; return either the final reply or the approvals it is waiting for."""
+    if s.get("agent") is None:  # built in the background at sign-in; waits here only if that isn't finished yet
+        s["agent"] = agent_for(s["user_id"])
     result = s["agent"].invoke(payload, s["config"])
     interrupts = result.get("__interrupt__") or []
     if interrupts:
@@ -297,10 +307,9 @@ async def create_session(body: NewSession, request: Request):
     if not all(s["connected"] for s in required):  # optional apps (e.g. Granola) are connected later from the rail
         return {"status": "connect", "user_id": user_id, "steps": required}
 
-    try:
-        agent = await run_in_threadpool(agent_for, user_id)
-    except Exception as e:
-        raise HTTPException(500, f"Could not start the agent: {e}") from e
+    # Building the assistant fetches its tools from Composio and takes a while on a cold server. Don't make sign-in
+    # wait for it: start it in the background; the first chat turn picks it up (or waits for it) in run_turn.
+    threading.Thread(target=_warm_agent, args=(user_id,), daemon=True, name=f"agent-{user_id}").start()
     session_id = uuid.uuid4().hex
     def start_conversation():
         with db.engine().begin() as c:
@@ -311,7 +320,7 @@ async def create_session(body: NewSession, request: Request):
     _sessions[session_id] = {
         "id": session_id,
         "user_id": user_id,
-        "agent": agent,
+        "agent": None,  # set on the first turn (agent_for is cached per user, so this is quick once warmed)
         "config": {"configurable": {"thread_id": session_id}},
         "transcript": new_transcript(user_id),
         "pending": [],

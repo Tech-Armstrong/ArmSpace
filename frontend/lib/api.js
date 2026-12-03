@@ -5,15 +5,24 @@
 // Decision:  { interrupt_id, index, approve, feedback }
 // Notes:     { title, summary, action_items: [{ text, done }], notes }
 
-async function post(path, body) {
+/** fetch that gives up after `ms` (a cold server or a dropped connection must never leave the page waiting forever). */
+function fetchWithin(path, opts, ms) {
+  if (!ms) return fetch(path, opts);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  return fetch(path, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
+
+async function post(path, body, ms) {
   let res;
   try {
-    res = await fetch(path, {
+    res = await fetchWithin(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
-  } catch {
+    }, ms);
+  } catch (e) {
+    if (e?.name === "AbortError") throw Object.assign(new Error("The server is taking too long to answer."), { timeout: true });
     throw new Error("Can't reach the server. Check that `python server.py` is running.");
   }
   const data = await res.json().catch(() => ({}));
@@ -26,13 +35,26 @@ async function post(path, body) {
   return data;
 }
 
-async function get(path) {
-  const res = await fetch(path).catch(() => null);
+async function get(path, ms) {
+  const res = await fetchWithin(path, { cache: "no-store" }, ms).catch(() => null);
   if (!res || !res.ok) throw new Error("Can't reach the server. Check that `python server.py` is running.");
   return res.json();
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Try `call` up to `times` times when it times out or can't reach the server (not when the server says no). */
+async function retry(call, times) {
+  for (let i = 1; ; i++) {
+    try {
+      return await call();
+    } catch (e) {
+      const retryable = e.timeout || /reach the server/.test(e.message);
+      if (!retryable || i >= times) throw e;
+      await sleep(1000 * i);
+    }
+  }
+}
 
 /** `start` is {status: "working", job_id}: ask the server every 2 s until the Turn is ready (max 20 minutes). */
 async function waitForTurn(sessionId, start) {
@@ -66,11 +88,13 @@ function managerBody(m) {
 }
 
 export const api = {
-  me: () => get("/api/me"),
+  // Sign-in calls are retried when a cold server is slow, so the page never sits on "Checking your sign-in…".
+  me: () => retry(() => get("/api/me", 15000), 3),
   // -> { status: "sign_in" | "connect", user_id, steps } | { status: "choose_role", roles } | { status: "choose_manager" }
   //    | { status: "ready", session_id, user_id, role, has_manager, manager_email, eod_to }
   // manager: { has_manager, manager_email } from "Do you have a reporting manager?" (Cc on EOD reports)
-  startSession: (userId, role, manager) => post("/api/session", { user_id: userId, role: role || null, ...managerBody(manager) }),
+  startSession: (userId, role, manager) =>
+    retry(() => post("/api/session", { user_id: userId, role: role || null, ...managerBody(manager) }, 45000), 2),
   connect: (userId, toolkit, role, manager) =>
     post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager) }),
   setManager: (manager) => post("/api/manager", managerBody(manager)),

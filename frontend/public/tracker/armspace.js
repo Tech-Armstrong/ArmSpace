@@ -9,9 +9,9 @@
 
   var TABS = [
     { id: 'today', label: 'Today', hint: 'Meetings, reminders and the calls to make',
-      sections: ['#meeting-area', '#actions'] },
+      sections: ['#meeting-area'] },
     { id: 'status', label: 'Follow-ups & reviews', hint: 'Where every client stands',
-      sections: ['#today', '#reviews', '#meetings', '#charts'] },
+      sections: ['#today', '#reviews', '#actions'] },
     { id: 'clients', label: 'Clients', hint: 'Client card, conversation log and the full list',
       sections: ['#client-card', '#all-clients'] },
     { id: 'book', label: 'Book & references', hint: 'AUM, SIPs and referrals',
@@ -33,8 +33,8 @@
 
   // ---- summary strip: the numbers to act on, each opening the right tab -------------------------------------
   var STATS = [
-    { field: 'overdue', label: 'Follow-ups overdue', tone: 'bad', tab: 'today', target: '#actions' },
-    { field: 'dueToday', label: 'Calls due today', tone: 'warn', tab: 'today', target: '#actions' },
+    { field: 'overdue', label: 'Follow-ups overdue', tone: 'bad', tab: 'today', target: '#reminder-list' },
+    { field: 'dueToday', label: 'Calls due today', tone: 'warn', tab: 'today', target: '#reminder-list' },
     { field: 'meetToday', label: 'Meetings today', tone: 'accent', tab: 'today', target: '#meeting-area' },
     { field: 'remOverdue', label: 'Reminders overdue', tone: 'bad', tab: 'today', target: '#reminder-list' },
     { field: 'reviewOverdue', label: 'Reviews overdue', tone: 'warn', tab: 'status', target: '#reviews' },
@@ -93,7 +93,7 @@
 
   top.appendChild(nav); // tabs live in the sticky header, under the title row
   adv.prepend(wrap);
-  adv.prepend(strip);
+  panels.today.insertBefore(strip, panels.today.firstChild); // the summary belongs to Today only
   if (head) adv.prepend(head);
   adv.prepend(top);
 
@@ -152,4 +152,1186 @@
   var start = 'today';
   try { start = sessionStorage.getItem(KEY) || 'today'; } catch (e) {}
   show(start);
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Meetings: add, edit, delete, and Upcoming / Completed / Cancelled views.
+// Replaces only how the "Meetings & agenda" list is drawn. Every change goes through the tracker's own database API
+// (claude.use('db')), so it is saved to the account and every count and list updates by itself. Mark done still uses
+// the tracker's own ADVcloseMeeting (a portfolio review updates the client's last review date and opens the log form).
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  var list = document.querySelector('#meeting-list');
+  if (!list || !window.dash) return;
+
+  var TYPES = ['Portfolio review', 'Execution plan discussion', 'Onboarding', 'Goal planning', 'SIP review', 'Follow-up', 'Other'];
+  var MODES = ['In person', 'Online (Google Meet)', 'Video call', 'Phone call'];
+  var VIEWS = [['upcoming', 'Upcoming'], ['done', 'Completed'], ['cancelled', 'Cancelled']];
+  var view = 'upcoming';
+  var editing = null; // null = form closed, {} = new meeting, {id, ...} = editing that meeting
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function statusOf(m) { return m.status || 'Scheduled'; }
+  async function db() {
+    var res = await Promise.all([claude.use('db'), claude.use('user')]);
+    return { db: res[0], uid: await res[1].id() };
+  }
+  function path(uid, id) { return 'data/users/' + uid + '/advisor/meetings' + (id ? '/' + id : ''); }
+
+  // ---- header: title, Add button, view switch -------------------------------------------------------------------
+  var h2 = list.querySelector('.adv-h2');
+  var sub = list.querySelector('.adv-sub');
+  var head = el('div', 'as-meet-head');
+  var add = el('button', 'adv-btn small', '+ Add meeting');
+  add.type = 'button';
+  add.addEventListener('click', function () { editing = {}; dash.draw('meetings'); });
+  if (h2) { h2.textContent = 'Meetings'; head.appendChild(h2); }
+  head.appendChild(add);
+  list.insertBefore(head, list.firstChild);
+  if (sub) sub.textContent = 'Click a client to open their card. Mark a meeting done when it has happened; it moves to Completed.';
+  var seg = el('div', 'as-seg');
+  seg.setAttribute('role', 'tablist');
+  VIEWS.forEach(function (v) {
+    var b = el('button', 'as-seg-btn');
+    b.type = 'button'; b.dataset.view = v[0]; b.setAttribute('role', 'tab');
+    b.innerHTML = '<span>' + v[1] + '</span> <span class="as-seg-n"></span>';
+    b.addEventListener('click', function () { view = v[0]; editing = null; dash.draw('meetings'); });
+    seg.appendChild(b);
+  });
+  var form = el('div', 'as-meet-form');
+  var ul = list.querySelector('ul[data-draw="meetings"]');
+  list.insertBefore(seg, ul);
+  list.insertBefore(form, ul);
+
+  // ---- the add / edit form ----------------------------------------------------------------------------------------
+  function options(values, current) {
+    var all = values.slice();
+    if (current && all.indexOf(current) < 0) all.unshift(current);
+    return all.map(function (v) { return '<option' + (v === current ? ' selected' : '') + '>' + v.replace(/</g, '&lt;') + '</option>'; }).join('');
+  }
+  function drawForm(meetings) {
+    form.replaceChildren();
+    form.hidden = !editing;
+    if (!editing) return;
+    var m = editing;
+    var types = TYPES.slice();
+    meetings.forEach(function (x) { if (x.type && types.indexOf(x.type) < 0) types.push(x.type); });
+    form.innerHTML =
+      '<div class="as-form-title">' + (m.id ? 'Edit meeting' : 'New meeting') + '</div>' +
+      '<div class="as-form-grid">' +
+      '<label class="as-span2">Client<input class="adv-input" name="client" list="adv-client-list" autocomplete="off" required placeholder="Client name"></label>' +
+      '<label>Date<input class="adv-input" name="date" type="date" required></label>' +
+      '<label>Time<input class="adv-input" name="time" type="time"></label>' +
+      '<label>Type<select class="dash-select adv-input" name="type">' + options(types, m.type || 'Portfolio review') + '</select></label>' +
+      '<label>Mode<select class="dash-select adv-input" name="mode">' + options(MODES, m.mode || 'In person') + '</select></label>' +
+      '<label class="as-span2">Agenda<textarea class="adv-area" name="agenda" rows="3" placeholder="What to cover"></textarea></label>' +
+      '</div><div class="as-form-acts"><button type="button" class="adv-btn" data-act="save">' + (m.id ? 'Save changes' : 'Add meeting') +
+      '</button><button type="button" class="adv-btn ghost" data-act="close">Cancel</button><span class="as-form-msg" role="status"></span></div>';
+    var f = function (n) { return form.querySelector('[name="' + n + '"]'); };
+    f('client').value = m.client || (window.ADV && window.ADV.selected) || '';
+    f('date').value = m.date || today();
+    f('time').value = m.time || '';
+    f('agenda').value = m.agenda || '';
+    form.querySelector('[data-act="close"]').addEventListener('click', function () { editing = null; dash.draw('meetings'); });
+    form.querySelector('[data-act="save"]').addEventListener('click', async function (e) {
+      var msg = form.querySelector('.as-form-msg');
+      var row = { client: f('client').value.trim(), date: f('date').value, time: f('time').value, type: f('type').value,
+                  mode: f('mode').value, agenda: f('agenda').value.trim() };
+      if (!row.client) { msg.textContent = 'Enter the client.'; f('client').focus(); return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) { msg.textContent = 'Pick a date.'; f('date').focus(); return; }
+      e.target.disabled = true;
+      try {
+        var c = await db();
+        if (m.id) await c.db.doc(path(c.uid, m.id)).update(Object.assign(row, { updatedAt: new Date().toISOString() }));
+        else await c.db.collection(path(c.uid)).add(Object.assign(row, { status: 'Scheduled', createdAt: new Date().toISOString() }));
+        view = m.id ? view : 'upcoming';
+        editing = null;
+        dash.draw('meetings');
+      } catch (err) { e.target.disabled = false; msg.textContent = 'That wasn’t saved. Please try again.'; }
+    });
+    setTimeout(function () { (m.id ? f('date') : f('client')).focus(); }, 0);
+  }
+
+  // ---- the list ----------------------------------------------------------------------------------------------------
+  function confirmButton(label, armedLabel, onGo) {
+    var b = el('button', 'adv-btn small ghost', label);
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = armedLabel; b.classList.add('is-armed'); return; }
+      onGo(b);
+    });
+    return b;
+  }
+  async function update(m, patch, btn) {
+    btn.disabled = true;
+    try { var c = await db(); await c.db.doc(path(c.uid, m.id)).update(patch); }
+    catch (e) { btn.disabled = false; btn.textContent = 'Could not update'; }
+  }
+  async function remove(m, btn) {
+    btn.disabled = true;
+    try { var c = await db(); await c.db.doc(path(c.uid, m.id)).delete(); if (editing && editing.id === m.id) editing = null; }
+    catch (e) { btn.disabled = false; btn.textContent = 'Could not delete'; }
+  }
+
+  dash.draw('meetings', function (target) {
+    var res = dash.data('meetings');
+    var meetings = (res && res.data) || [];
+    var t = today();
+    var groups = { upcoming: [], done: [], cancelled: [] };
+    meetings.forEach(function (m) {
+      if (!m.date) return;
+      var s = statusOf(m);
+      (s === 'Done' ? groups.done : s === 'Cancelled' ? groups.cancelled : groups.upcoming).push(m);
+    });
+    var key = function (m) { return (m.date || '') + ' ' + (m.time || ''); };
+    groups.upcoming.sort(function (a, b) { return key(a).localeCompare(key(b)); });
+    groups.done.sort(function (a, b) { return key(b).localeCompare(key(a)); });
+    groups.cancelled.sort(function (a, b) { return key(b).localeCompare(key(a)); });
+
+    seg.querySelectorAll('.as-seg-btn').forEach(function (b) {
+      var on = b.dataset.view === view;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.querySelector('.as-seg-n').textContent = groups[b.dataset.view].length;
+    });
+    drawForm(meetings);
+
+    target.replaceChildren();
+    var rows = groups[view];
+    if (!rows.length) {
+      var empty = el('li', 'adv-empty', view === 'upcoming' ? 'No upcoming meetings. Use “Add meeting” to schedule one.'
+        : view === 'done' ? 'No completed meetings yet. Mark a meeting done after it happens.' : 'No cancelled meetings.');
+      target.appendChild(empty);
+      return;
+    }
+    rows.forEach(function (m) {
+      var past = m.date < t, isToday = m.date === t;
+      var li = el('li', 'adv-meet' + (isToday && view === 'upcoming' ? ' is-today' : '') + (editing && editing.id === m.id ? ' is-editing' : ''));
+      var d = new Date(m.date + 'T00:00:00Z');
+      var when = el('div', 'when');
+      when.append(el('div', 'day', d3.utcFormat('%d')(d)), el('div', 'mon', d3.utcFormat('%b %a')(d)), el('div', 'tm', m.time || ''));
+      var body = el('div');
+      var who = el('div', 'who', m.client);
+      who.addEventListener('click', function () { if (window.ADVselect) window.ADVselect(m.client, true); });
+      var tags = el('div', 'tags');
+      var label = view === 'done' ? ['Completed', 's-ok'] : view === 'cancelled' ? ['Cancelled', 's-muted']
+        : past ? ['Past, not closed', 's-bad'] : isToday ? ['Today', 's-warn'] : ['Upcoming', 's-ok'];
+      tags.append(el('span', 'adv-pill ' + label[1], label[0]));
+      if (m.type) tags.append(el('span', null, m.type));
+      if (m.mode) tags.append(el('span', null, '· ' + m.mode));
+      var agenda = el('div', 'agenda', m.agenda || 'No agenda added.');
+      var acts = el('div', 'acts adv-noprint');
+      var edit = el('button', 'adv-btn small ghost', 'Edit');
+      edit.type = 'button';
+      edit.addEventListener('click', function () { editing = Object.assign({}, m); dash.draw('meetings'); form.scrollIntoView({ block: 'nearest' }); });
+      if (view === 'upcoming') {
+        var done = el('button', 'adv-btn small', 'Mark done');
+        done.type = 'button';
+        done.addEventListener('click', function () { window.ADVcloseMeeting({ id: m.id, client: m.client, date: m.date, type: m.type || '', mode: m.mode || '', agenda: m.agenda || '' }, 'Done', done); });
+        acts.append(done, edit,
+          confirmButton('Cancel', 'Click again to cancel', function (b) { update(m, { status: 'Cancelled', closedAt: new Date().toISOString() }, b); }));
+      } else {
+        var back = el('button', 'adv-btn small ghost', 'Move to upcoming');
+        back.type = 'button';
+        back.addEventListener('click', function () { update(m, { status: 'Scheduled', closedAt: '' }, back); });
+        acts.append(edit, back);
+      }
+      acts.append(confirmButton('Delete', 'Click again to delete', function (b) { remove(m, b); }));
+      body.append(who, tags, agenda, acts);
+      li.append(when, body);
+      target.appendChild(li);
+    });
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dropdowns that open right under their field (instead of the browser's own select menus and datalist popups).
+// - <select>: the real select stays in the page (hidden) and keeps the value; a button shows the choice and opens a
+//   list under it. Picking sets the select's value and fires "change", so the tracker's code works unchanged. Values
+//   the tracker sets from code (setVal) show up too.
+// - <input list="...">: the suggestions become a filtered list under the input (type to narrow, arrows, Enter).
+// Keyboard: Enter/Space/ArrowDown opens, arrows move, Enter picks, Escape closes, typing a letter jumps (selects).
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  var panel = document.createElement('div');
+  panel.className = 'as-dd-panel';
+  panel.setAttribute('role', 'listbox');
+  panel.hidden = true;
+  document.body.appendChild(panel);
+  var owner = null;     // the control the panel belongs to: { anchor, items(), pick(i), current(), onClose }
+  var active = -1;
+
+  function place() {
+    if (!owner) return;
+    var r = owner.anchor.getBoundingClientRect();
+    var below = window.innerHeight - r.bottom - 8, above = r.top - 8;
+    var want = Math.min(panel.scrollHeight, 280);
+    var up = below < Math.min(want, 160) && above > below; // only flip up when there's really no room below
+    panel.style.left = Math.round(r.left) + 'px';
+    panel.style.width = Math.round(r.width) + 'px';
+    panel.style.maxHeight = Math.max(120, Math.min(280, up ? above : below)) + 'px';
+    panel.style.top = up ? '' : Math.round(r.bottom + 4) + 'px';
+    panel.style.bottom = up ? Math.round(window.innerHeight - r.top + 4) + 'px' : '';
+  }
+  function render() {
+    var items = owner.items();
+    panel.replaceChildren();
+    if (!items.length) {
+      var none = document.createElement('div');
+      none.className = 'as-dd-empty';
+      none.textContent = owner.emptyText || 'No matches';
+      panel.appendChild(none);
+    }
+    var cur = owner.current();
+    items.forEach(function (it, i) {
+      var o = document.createElement('div');
+      o.className = 'as-dd-opt' + (i === active ? ' is-active' : '') + (it.value === cur ? ' is-selected' : '');
+      o.setAttribute('role', 'option');
+      o.setAttribute('aria-selected', it.value === cur ? 'true' : 'false');
+      o.id = 'as-dd-opt-' + i;
+      o.textContent = it.label;
+      o.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep focus in the field
+      o.addEventListener('click', function () { owner.pick(it); close(); });
+      o.addEventListener('mousemove', function () { if (active !== i) { active = i; mark(); } });
+      panel.appendChild(o);
+    });
+    mark();
+  }
+  function mark() {
+    panel.querySelectorAll('.as-dd-opt').forEach(function (o, i) { o.classList.toggle('is-active', i === active); });
+    var a = panel.querySelector('.as-dd-opt.is-active');
+    if (a) { a.scrollIntoView({ block: 'nearest' }); owner.anchor.setAttribute('aria-activedescendant', a.id); }
+  }
+  function open(o) {
+    if (owner && owner !== o) close();
+    owner = o;
+    var items = o.items(), cur = o.current();
+    active = Math.max(0, items.findIndex(function (it) { return it.value === cur; }));
+    if (o.startUnselected) active = -1;
+    panel.hidden = false;
+    o.anchor.setAttribute('aria-expanded', 'true');
+    o.anchor.classList.add('is-open');
+    render();
+    place();
+  }
+  function close() {
+    if (!owner) return;
+    owner.anchor.setAttribute('aria-expanded', 'false');
+    owner.anchor.removeAttribute('aria-activedescendant');
+    owner.anchor.classList.remove('is-open');
+    owner = null;
+    panel.hidden = true;
+  }
+  function move(step) {
+    var n = owner.items().length;
+    if (!n) return;
+    active = (active + step + n) % n;
+    mark();
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (owner && !panel.contains(e.target) && !owner.anchor.contains(e.target)) close();
+  });
+  window.addEventListener('resize', place);
+  document.addEventListener('scroll', function () { if (owner) place(); }, true);
+
+  // ---- select -> button + list ---------------------------------------------------------------------------------
+  var desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  function enhanceSelect(sel) {
+    if (sel.dataset.asDd) return;
+    sel.dataset.asDd = '1';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'as-dd-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    if (sel.getAttribute('aria-label')) btn.setAttribute('aria-label', sel.getAttribute('aria-label'));
+    btn.innerHTML = '<span class="as-dd-label"></span><span class="as-dd-chev" aria-hidden="true"></span>';
+    sel.after(btn);
+    sel.classList.add('as-dd-native');
+    sel.tabIndex = -1;
+    sel.setAttribute('aria-hidden', 'true');
+    var label = btn.querySelector('.as-dd-label');
+    function sync() {
+      var o = sel.options[sel.selectedIndex];
+      label.textContent = o ? o.textContent : '';
+      btn.classList.toggle('is-placeholder', !o || o.value === '');
+    }
+    // the tracker sets values from code (e.g. opening a client card): keep the button in step
+    Object.defineProperty(sel, 'value', {
+      configurable: true,
+      get: function () { return desc.get.call(sel); },
+      set: function (v) { desc.set.call(sel, v); sync(); },
+    });
+    sel.addEventListener('change', sync);
+    new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected'] });
+    sync();
+    // a <label> around the select should focus the button
+    var lab = sel.closest('label');
+    if (lab) lab.addEventListener('click', function (e) { if (e.target === lab) { e.preventDefault(); btn.focus(); } });
+
+    var ctl = {
+      anchor: btn,
+      items: function () {
+        return Array.prototype.map.call(sel.options, function (o) { return { value: o.value, label: o.textContent }; });
+      },
+      current: function () { return sel.value; },
+      pick: function (it) {
+        if (sel.value !== it.value) {
+          sel.value = it.value;
+          sel.dispatchEvent(new Event('input', { bubbles: true }));
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        btn.focus();
+      },
+    };
+    btn.addEventListener('click', function () { if (owner === ctl) close(); else open(ctl); });
+    btn.addEventListener('keydown', function (e) {
+      var isOpen = owner === ctl;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen) open(ctl); else move(e.key === 'ArrowDown' ? 1 : -1);
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (!isOpen) open(ctl); else { var it = ctl.items()[active]; if (it) ctl.pick(it); close(); }
+      } else if (e.key === 'Escape' || e.key === 'Tab') {
+        close();
+      } else if (e.key.length === 1 && /\S/.test(e.key)) { // type-to-jump
+        var items = ctl.items(), k = e.key.toLowerCase();
+        var start = isOpen ? active + 1 : sel.selectedIndex + 1;
+        for (var n = 0; n < items.length; n++) {
+          var i = (start + n) % items.length;
+          if (items[i].label.toLowerCase().indexOf(k) === 0) {
+            if (isOpen) { active = i; mark(); } else ctl.pick(items[i]);
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  // ---- input[list] -> filtered suggestions -----------------------------------------------------------------------
+  function enhanceInput(inp) {
+    if (inp.dataset.asDd) return;
+    var listId = inp.getAttribute('list');
+    if (!listId) return;
+    inp.dataset.asDd = '1';
+    var picking = false;
+    inp.removeAttribute('list'); // no browser popup
+    inp.setAttribute('role', 'combobox');
+    inp.setAttribute('aria-autocomplete', 'list');
+    inp.setAttribute('aria-expanded', 'false');
+    inp.setAttribute('autocomplete', 'off');
+    var ctl = {
+      anchor: inp,
+      startUnselected: true,
+      emptyText: 'No client matches',
+      items: function () {
+        var dl = document.getElementById(listId);
+        var q = inp.value.trim().toLowerCase();
+        var all = dl ? Array.prototype.map.call(dl.options, function (o) { return o.value; }) : [];
+        var starts = [], has = [];
+        all.forEach(function (v) {
+          var l = v.toLowerCase();
+          if (!q || l.indexOf(q) === 0 || l.split(/\s+/).some(function (w) { return w.indexOf(q) === 0; })) starts.push(v);
+          else if (l.indexOf(q) >= 0) has.push(v);
+        });
+        return starts.concat(has).slice(0, 50).map(function (v) { return { value: v, label: v }; });
+      },
+      current: function () { return inp.value; },
+      pick: function (it) {
+        inp.value = it.value;
+        picking = true; // our own "input" event: don't reopen the list
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        picking = false;
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      },
+    };
+    inp.addEventListener('focus', function () { open(ctl); });
+    inp.addEventListener('input', function () {
+      if (picking) return;
+      if (owner !== ctl) open(ctl); else { active = -1; render(); place(); }
+    });
+    inp.addEventListener('blur', function () { setTimeout(function () { if (owner === ctl && document.activeElement !== inp) close(); }, 120); });
+    inp.addEventListener('keydown', function (e) {
+      var isOpen = owner === ctl;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen) open(ctl); else move(e.key === 'ArrowDown' ? 1 : -1);
+      } else if (e.key === 'Enter' && isOpen && active >= 0) {
+        var it = ctl.items()[active];
+        if (it) { e.preventDefault(); ctl.pick(it); close(); }
+        // Enter with nothing highlighted falls through to the tracker's own Enter handling (e.g. Open)
+      } else if (e.key === 'Escape') {
+        close();
+      }
+    });
+  }
+
+  function scan(root) {
+    (root.querySelectorAll ? root : document).querySelectorAll('select').forEach(enhanceSelect);
+    (root.querySelectorAll ? root : document).querySelectorAll('input[list]').forEach(enhanceInput);
+  }
+  scan(document);
+  new MutationObserver(function (records) {
+    records.forEach(function (r) {
+      r.addedNodes.forEach(function (n) {
+        if (n.nodeType !== 1) return;
+        if (n.matches && n.matches('select')) enhanceSelect(n);
+        else if (n.matches && n.matches('input[list]')) enhanceInput(n);
+        else scan(n);
+      });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Clients tab: no "All clients" table; pick a client and their card opens (no Open button needed).
+// The client card is redrawn as a profile: header, key figures, status blocks, last discussion. Same data as before
+// (the tracker's own calculations: book, details, upcoming, openReminders, refSummary).
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash || !window.ADVfmt) return;
+  var all = document.querySelector('#all-clients');
+  if (all) all.hidden = true;
+  // the follow-up / review charts used to filter that table: drop the hint, the bars just show the numbers now
+  document.querySelectorAll('#chart-follow .adv-sub, #chart-review .adv-sub').forEach(function (p) {
+    p.textContent = p.textContent.replace(/\s*Click a bar to filter the client list\.?/, '');
+  });
+  var native = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () {
+    if (this.id === 'all-clients' && this.hidden) return; // nothing to scroll to any more
+    return native.apply(this, arguments);
+  };
+
+  var card = document.querySelector('#client-card');
+  if (card) {
+    var h = card.querySelector('.adv-h2');
+    if (h) h.textContent = 'Find a client';
+    var none = card.querySelector('#card-none');
+    if (none) none.textContent = 'Start typing a name and pick the client from the list to see their full profile.';
+    var pick = card.querySelector('#adv-pick');
+    if (pick) pick.placeholder = 'Search by client name…';
+  }
+
+  var F = window.ADVfmt;
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function initials(name) {
+    var w = String(name || '').replace(/^(mr|mrs|ms|dr|shri|smt)\.?\s+/i, '').trim().split(/\s+/);
+    return ((w[0] || '')[0] || '').toUpperCase() + ((w.length > 1 ? w[w.length - 1][0] : '') || '').toUpperCase();
+  }
+  function stat(label, value, sub) {
+    var c = el('div', 'cp-stat');
+    c.append(el('div', 'cp-stat-lbl', label), el('div', 'cp-stat-val', value || '—'));
+    if (sub) c.append(el('div', 'cp-stat-sub', sub));
+    return c;
+  }
+  function block(title, rows, pill) {
+    var b = el('div', 'cp-block');
+    var head = el('div', 'cp-block-head');
+    head.append(el('span', 'cp-block-title', title));
+    if (pill) head.append(F.pill(pill));
+    b.append(head);
+    rows.forEach(function (r) {
+      var row = el('div', 'cp-row');
+      row.append(el('span', 'cp-row-k', r[0]), el('span', 'cp-row-v', r[1] || '—'));
+      b.append(row);
+    });
+    return b;
+  }
+
+  // SIP figures carry a pencil: click it to change the amount in place (Enter saves, Esc cancels).
+  var PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+  async function saveField(name, field, value) {
+    var c = await Promise.all([claude.use('db'), claude.use('user')]);
+    var rows = (dash.data('details').data || []).filter(function (x) { return x.client === name; });
+    rows.sort(function (a, b) { return String(b.savedAt || '').localeCompare(String(a.savedAt || '')); });
+    var cur = Object.assign({}, rows[0] || {});
+    delete cur.id;
+    cur.client = name; cur[field] = value; cur.savedAt = new Date().toISOString();
+    await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/clients/' + F.slug(name)).set(cur);
+  }
+  function editable(box, name, field, value, what) {
+    box.classList.add('cp-stat-edit');
+    var lbl = box.querySelector('.cp-stat-lbl');
+    var pen = el('button', 'cp-pen');
+    pen.type = 'button';
+    pen.innerHTML = PENCIL;
+    pen.title = (value ? 'Edit ' : 'Add ') + what;
+    pen.setAttribute('aria-label', pen.title);
+    lbl.append(pen);
+    pen.addEventListener('click', function () {
+      var val = box.querySelector('.cp-stat-val'), sub = box.querySelector('.cp-stat-sub');
+      var form = el('form', 'cp-stat-form');
+      var inp = el('input', 'adv-input');
+      inp.type = 'number'; inp.min = '0'; inp.step = '1'; inp.inputMode = 'numeric';
+      inp.value = value ? String(value) : ''; inp.placeholder = '₹ per month';
+      inp.setAttribute('aria-label', what + ' per month (₹)');
+      var ok = el('button', 'adv-btn small', 'Save'); ok.type = 'submit';
+      var no = el('button', 'adv-btn ghost small', 'Cancel'); no.type = 'button';
+      var msg = el('div', 'cp-stat-msg');
+      form.append(inp, ok, no, msg);
+      val.hidden = true; if (sub) sub.hidden = true; pen.hidden = true;
+      box.append(form);
+      inp.focus(); inp.select();
+      var cancel = function () { form.remove(); val.hidden = false; if (sub) sub.hidden = false; pen.hidden = false; };
+      no.addEventListener('click', cancel);
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); cancel(); } });
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var n = inp.value.trim() === '' ? 0 : Number(inp.value);
+        if (!isFinite(n) || n < 0) { msg.textContent = 'Enter an amount of 0 or more.'; return; }
+        ok.disabled = no.disabled = inp.disabled = true; ok.textContent = 'Saving…';
+        try { await saveField(name, field, Math.round(n)); /* the card redraws with the new figure */ }
+        catch (err) { ok.disabled = no.disabled = inp.disabled = false; ok.textContent = 'Save'; msg.textContent = 'That wasn’t saved. Please try again.'; }
+      });
+    });
+    return box;
+  }
+
+  dash.draw('card', function (root) {
+    root.replaceChildren();
+    var name = window.ADV && window.ADV.selected;
+    if (!name) return;
+    var book = dash.data('book');
+    if (book.status !== 'ok' || !book.data) { root.append(el('p', 'adv-empty', 'Loading…')); return; }
+    var r = book.data.find(function (x) { return x.client === name; });
+    if (!r) return;
+    var det = (dash.data('details').data || []).find(function (x) { return x.client === name; }) || {};
+    var up = dash.data('upcoming'), orr = dash.data('openReminders'), rs = dash.data('refSummary');
+    var meet = up.status === 'ok' && up.data ? up.data.find(function (m) { return m.client === name && m.when !== 'Past, not closed'; }) : null;
+    var rem = orr.status === 'ok' && orr.data ? orr.data.find(function (x) { return x.client === name; }) : null;
+    var refs = rs.status === 'ok' && rs.data ? rs.data.find(function (x) { return x.client === name; }) : null;
+
+    var wrap = el('div', 'cp');
+
+    // header
+    var head = el('div', 'cp-head');
+    var av = el('div', 'cp-avatar', initials(r.client));
+    av.setAttribute('aria-hidden', 'true');
+    var id = el('div', 'cp-id');
+    id.append(el('h3', 'cp-name', r.client));
+    var tags = el('div', 'cp-tags');
+    if (r.stage) tags.append(el('span', 'cp-tag', r.stage));
+    if (det.priority || r.priority) tags.append(el('span', 'cp-tag cp-tag-' + String(det.priority || r.priority).toLowerCase(), (det.priority || r.priority) + ' priority'));
+    if (det.onboarded) tags.append(el('span', 'cp-tag cp-tag-quiet', 'Client since ' + det.onboarded));
+    id.append(tags);
+    head.append(av, id);
+    if (r.mobile) {
+      var call = el('a', 'cp-call');
+      call.href = 'tel:' + String(r.mobile).replace(/[^\d+]/g, '');
+      call.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8.1 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>';
+      call.append(el('span', null, r.mobile));
+      call.title = 'Call ' + r.client;
+      head.append(call);
+    }
+    wrap.append(head);
+
+    // key figures
+    var figs = el('div', 'cp-stats');
+    figs.append(
+      stat('AUM', r.aum ? F.inrSym(r.aum) : ''),
+      editable(stat('SIP / month', r.sip ? F.inrSym(r.sip) : ''), r.client, 'sip', r.sip, 'SIP'),
+      editable(stat('Additional SIP / month', r.addSip ? F.inrSym(r.addSip) : '', r.addSip ? 'Pitched or agreed' : ''),
+        r.client, 'addSip', r.addSip, 'additional SIP'),
+      stat('Last connect', r.lastConnect ? F.date(r.lastConnect) : '', r.lastMode || ''));
+    wrap.append(figs);
+
+    // status blocks
+    var grid = el('div', 'cp-grid');
+    grid.append(
+      block('Follow-up', [['Next follow-up', r.nextFollow ? F.date(r.nextFollow) : ''], ['Next step', r.nextStep]], r.followStatus),
+      block('Quarterly review', [['Last review', r.lastReview ? F.date(r.lastReview) : ''], ['Next review', r.nextReview ? F.date(r.nextReview) : '']], r.reviewStatus),
+      block('Coming up', [
+        ['Next meeting', meet ? F.date(meet.date) + (meet.time ? ', ' + meet.time : '') + (meet.type ? ' · ' + meet.type : '') : ''],
+        ['Next reminder', rem ? F.date(rem.date) + ' · ' + rem.task : ''],
+        ['References', refs ? refs.received + ' received · ' + refs.promised + ' promised' : ''],
+      ]));
+    wrap.append(grid);
+
+    if (r.lastDiscussion) {
+      var note = el('div', 'cp-note');
+      note.append(el('div', 'cp-note-lbl', 'Last discussion' + (r.lastConnect ? ' · ' + F.date(r.lastConnect) : '')), el('p', 'cp-note-txt', r.lastDiscussion));
+      wrap.append(note);
+    }
+    root.append(wrap);
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Today: "Follow-ups & reminders" work queue. Follow-up calls and reminders in one list with a timeframe filter
+// (Overdue / Today / Tomorrow / This week / Next 30 days / All) and a type filter. Data: the tracker's own
+// openReminders (open reminders + next follow-ups: overdue and the next 30 days). Actions use the tracker's own
+// paths: "Log call" opens the client card's log form, "Mark done" closes the reminder.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  var card = document.querySelector('#reminder-list');
+  if (!card || !window.dash) return;
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var RANGES = [
+    ['overdue', 'Overdue', function (d) { return d < 0; }],
+    ['today', 'Today', function (d) { return d === 0; }],
+    ['week', 'This week', function (d) { return d >= 0 && d <= 7; }],
+    ['all', 'All', function () { return true; }],
+  ];
+  var range = null;        // chosen on first draw: the most urgent view that has something in it
+  var type = 'all';
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  // ---- header: title + count, timeframe tabs, type filter ---------------------------------------------------------
+  card.querySelectorAll(':scope > .adv-h2, :scope > .adv-sub').forEach(function (n) { n.remove(); });
+  var head = el('div', 'wq-head');
+  var title = el('div', 'wq-title');
+  title.append(el('h2', 'adv-h2', 'Follow-ups & reminders'), el('span', 'wq-total'));
+  var typeSel = el('select', 'dash-select adv-input wq-type');
+  typeSel.setAttribute('aria-label', 'Type');
+  typeSel.innerHTML = '<option value="all">All types</option><option value="call">Follow-up calls</option><option value="reminder">Reminders</option>';
+  typeSel.addEventListener('change', function () { type = typeSel.value; dash.draw('reminders'); });
+  head.append(title);   // (type filter dropped: rows say "Reminder" where it matters)
+  var LIMIT = 8, expanded = false;
+  var tabs = el('div', 'wq-tabs');
+  tabs.setAttribute('role', 'tablist');
+  RANGES.forEach(function (r) {
+    var b = el('button', 'wq-tab');
+    b.type = 'button'; b.dataset.r = r[0]; b.setAttribute('role', 'tab');
+    b.innerHTML = '<span>' + r[1] + '</span><span class="wq-n"></span>';
+    b.addEventListener('click', function () { range = r[0]; expanded = false; dash.draw('reminders'); });
+    tabs.append(b);
+  });
+  // column headings live inside the scrolling list, so they always line up with the rows (scrollbar or not)
+  var cols = el('li', 'wq-cols');
+  cols.setAttribute('aria-hidden', 'true');
+  ['Due', 'Client', 'Task', 'Type', ''].forEach(function (c) { cols.append(el('span', null, c)); });
+  card.insertBefore(tabs, card.firstChild);
+  card.insertBefore(head, card.firstChild);
+  var list = card.querySelector('ul[data-draw="reminders"]');
+  if (list) list.className = 'wq-list';
+
+  function dateLabel(iso) {
+    var d = new Date(iso + 'T00:00:00Z');
+    return DAY[d.getUTCDay()] + ', ' + d.getUTCDate() + ' ' + MON[d.getUTCMonth()];
+  }
+  function relLabel(days) {
+    if (days < 0) return (-days) + (days === -1 ? ' day' : ' days') + ' overdue';
+    if (days === 0) return 'Today';
+    if (days === 1) return 'Tomorrow';
+    return 'In ' + days + ' days';
+  }
+  function section(days) {
+    return days < 0 ? 'Overdue' : days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days <= 7 ? 'Later this week' : 'Next 30 days';
+  }
+
+  dash.draw('reminders', function (ul) {
+    ul.replaceChildren();
+    var res = dash.data('openReminders');
+    if (res.status !== 'ok' || !res.data) { ul.append(el('li', 'wq-empty', res.status === 'error' ? 'Couldn’t load follow-ups and reminders.' : 'Loading…')); return; }
+    var items = res.data.map(function (r) { return Object.assign({}, r, { t: r.kind === 'Follow-up' ? 'call' : 'reminder' }); });
+    var typed = items.filter(function (r) { return type === 'all' || r.t === type; });
+
+    // counts per timeframe (for the chosen type), and the starting view
+    var counts = {};
+    RANGES.forEach(function (r) { counts[r[0]] = typed.filter(function (x) { return r[2](x.days); }).length; });
+    if (!range) range = ['overdue', 'today', 'week'].find(function (k) { return counts[k]; }) || 'all';
+    tabs.querySelectorAll('.wq-tab').forEach(function (b) {
+      var on = b.dataset.r === range;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.classList.toggle('is-alert', b.dataset.r === 'overdue' && counts.overdue > 0);
+      b.querySelector('.wq-n').textContent = counts[b.dataset.r];
+    });
+    card.querySelector('.wq-total').textContent = items.length + ' open';
+
+    var test = RANGES.find(function (r) { return r[0] === range; })[2];
+    var rows = typed.filter(function (r) { return test(r.days); });
+    var total = rows.length;
+    if (!expanded && rows.length > LIMIT) rows = rows.slice(0, LIMIT);
+    if (!rows.length) {
+      var label = RANGES.find(function (r) { return r[0] === range; })[1].toLowerCase();
+      ul.append(el('li', 'wq-empty', range === 'overdue' ? 'Nothing overdue.' : 'Nothing due ' + (range === 'all' ? 'in the next 30 days' : label) + '.'));
+      return;
+    }
+    var last = null;
+    rows.forEach(function (r) {
+      if (range === 'all' || range === 'week') {
+        var s = section(r.days);
+        if (s !== last) { ul.append(el('li', 'wq-section' + (s === 'Overdue' ? ' is-alert' : ''), s)); last = s; }
+      }
+      var li = el('li', 'wq-row' + (r.days < 0 ? ' is-overdue' : ''));
+      var due = el('div', 'wq-due');
+      due.append(el('span', 'wq-rel', relLabel(r.days)));
+      due.title = dateLabel(r.date);
+      var who = el('button', 'wq-client', r.client);
+      who.type = 'button';
+      who.title = 'Open client';
+      who.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
+      var lines = String(r.task || '').split('\n');
+      var task = el('div', 'wq-task');
+      var first = lines[0].replace(/^Follow-up call:?\s*/, '') || (r.t === 'call' ? 'Follow-up call' : '');
+      if (r.t === 'reminder') task.append(el('span', 'wq-tag', 'Reminder'));
+      task.append(el('span', 'wq-task-main', first));
+      var rest = lines.slice(1).join(' ').replace(/^Last discussion:\s*/, '');
+      task.title = (first + (rest ? '\nLast discussion: ' + rest : '')).trim();
+      var kind = el('span', 'wq-kind', r.t === 'call' ? 'Follow-up' : 'Reminder');
+      var act = el('button', 'wq-act', r.t === 'call' ? 'Log call' : 'Mark done');
+      act.type = 'button';
+      if (r.t === 'call') {
+        act.addEventListener('click', function () {
+          window.ADVselect && window.ADVselect(r.client, true);
+          setTimeout(function () { var f = document.querySelector('#f-disc'); if (f) f.focus(); }, 350);
+        });
+      } else {
+        act.addEventListener('click', async function () {
+          act.disabled = true; act.textContent = 'Saving…';
+          try {
+            var c = await Promise.all([claude.use('db'), claude.use('user')]);
+            await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/reminders/' + r.id).update({ status: 'Done', closedAt: new Date().toISOString() });
+          } catch (err) { act.disabled = false; act.textContent = 'Retry'; }
+        });
+      }
+      li.append(due, who, task, act);
+      ul.append(li);
+    });
+    if (total > rows.length || expanded && total > LIMIT) {
+      var more = el('li', 'wq-more');
+      var mb = el('button', 'lg-link', expanded ? 'Show fewer' : 'Show all ' + total);
+      mb.type = 'button';
+      mb.addEventListener('click', function () { expanded = !expanded; dash.draw('reminders'); });
+      more.append(mb);
+      ul.append(more);
+    }
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ledger layout: header (title + tabs + save status + More menu), and a Today page with a greeting, a one-line
+// brief, the work queue on the left and the agenda + book figures on the right. Uses the tracker's own kpis.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash) return;
+  var $ = function (s) { return document.querySelector(s); };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  var top = $('.as-top'), nav = $('.as-tabs'), today = $('#as-panel-today');
+  if (!top || !nav || !today) return;
+
+  // ---- header: one row ----------------------------------------------------------------------------------------
+  var row = top.querySelector('.as-head-row');
+  var brand = el('div', 'lg-brand', 'Client Tracker');
+  var tools = top.querySelector('.as-tools');
+  var status = top.querySelector('#trk-status');
+  var right = el('div', 'lg-right');
+  if (status) right.append(status);
+  var more = el('div', 'lg-more');
+  var moreBtn = el('button', 'lg-more-btn');
+  moreBtn.type = 'button';
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.innerHTML = '<span>More</span><span class="lg-caret" aria-hidden="true"></span>';
+  var menu = el('div', 'lg-menu');
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
+  if (tools) tools.querySelectorAll('button, label.btn').forEach(function (b) { b.setAttribute('role', 'menuitem'); menu.append(b); });
+  menu.addEventListener('click', function (e) { if (e.target.closest('button')) close(); });
+  function close() { menu.hidden = true; moreBtn.setAttribute('aria-expanded', 'false'); }
+  moreBtn.addEventListener('click', function () { var open = menu.hidden; menu.hidden = !open; moreBtn.setAttribute('aria-expanded', String(open)); });
+  document.addEventListener('mousedown', function (e) { if (!more.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  more.append(moreBtn, menu);
+  right.append(more);
+  row.replaceChildren(brand, nav, right);
+
+  // ---- Today: greeting, brief, two columns -----------------------------------------------------------------------
+  var strip = $('.as-strip');
+  if (strip) strip.remove();
+  var area = $('#meeting-area'), queue = $('#reminder-list'), agenda = $('#meeting-list');
+  var intro = el('header', 'lg-intro');
+  var hello = el('h1', 'lg-hello', 'Good day');
+  var dateLine = el('p', 'lg-date');
+  var d = new Date();
+  dateLine.textContent = d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  var brief = el('p', 'lg-brief');
+  brief.setAttribute('data-draw', 'lg-brief');
+  intro.append(dateLine, hello, brief);
+  var h = d.getHours();
+  var part = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  hello.textContent = part;
+  fetch('/api/me', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (me) {
+    var first = me && me.user_id ? me.user_id.split('@')[0].split(/[._\-+0-9]/)[0] : '';
+    if (first) hello.textContent = part + ', ' + first.charAt(0).toUpperCase() + first.slice(1);
+  }).catch(function () {});
+
+  var grid = el('div', 'lg-grid');
+  var main = el('div', 'lg-main');
+  var aside = el('aside', 'lg-aside');
+  if (queue) main.append(queue);
+  if (agenda) aside.append(agenda);
+  var book = el('section', 'lg-book');
+  book.innerHTML = '<div class="lg-sec-head"><h2>Your book</h2><button type="button" class="lg-link">Details</button></div>' +
+    '<div data-draw="lg-book"></div>';
+  book.querySelector('.lg-link').addEventListener('click', function () { window.ArmSpaceTracker && window.ArmSpaceTracker.show('book'); });
+  aside.append(book);
+  grid.append(main, aside);
+  today.replaceChildren(intro, grid);
+  if (area) area.remove();
+
+  // ---- numbers ------------------------------------------------------------------------------------------------------
+  function k() { var r = dash.data('kpis'); return r && r.status === 'ok' && r.data ? (Array.isArray(r.data) ? r.data[0] : r.data) || {} : null; }
+  function inrShort(v) {
+    v = Number(v) || 0;
+    if (v >= 1e7) return '₹' + (v / 1e7).toFixed(2).replace(/\.?0+$/, '') + ' Cr';
+    if (v >= 1e5) return '₹' + (v / 1e5).toFixed(2).replace(/\.?0+$/, '') + ' L';
+    return '₹' + new Intl.NumberFormat('en-IN').format(v);
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  dash.draw('lg-brief', function (p) {
+    var x = k();
+    if (!x) { p.textContent = ''; return; }
+    var parts = [];
+    if (x.overdue) parts.push('<b class="is-bad">' + plural(x.overdue, 'follow-up is', 'follow-ups are') + ' overdue</b>');
+    if (x.dueToday) parts.push('<b>' + plural(x.dueToday, 'call is', 'calls are') + ' due today</b>');
+    if (x.meetToday) parts.push('<b>' + plural(x.meetToday, 'meeting', 'meetings') + '</b> on your calendar');
+    if (x.remOverdue) parts.push(plural(x.remOverdue, 'reminder has', 'reminders have') + ' slipped');
+    p.innerHTML = parts.length ? parts.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Nothing is overdue. A good day to get ahead on reviews.';
+  });
+  dash.draw('lg-book', function (box) {
+    var x = k();
+    box.replaceChildren();
+    if (!x) return;
+    var big = el('div', 'lg-aum');
+    big.append(el('span', 'lg-aum-lbl', 'Assets under management'), el('span', 'lg-aum-val', inrShort(x.aum)));
+    var exact = el('span', 'lg-aum-exact', window.ADVfmt ? window.ADVfmt.inrSym(x.aum) : '');
+    big.append(exact);
+    var list = el('dl', 'lg-figs');
+    [['Monthly SIP', inrShort(x.sip)], ['Clients', String(x.clients || 0)]].forEach(function (f) {
+      var r = el('div', 'lg-fig');
+      r.append(el('dt', null, f[0]), el('dd', null, f[1]));
+      list.append(r);
+    });
+    box.append(big, list);
+  });
+  dash.draw('lg-brief'); dash.draw('lg-book');
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Clients: categories (Existing / Newly onboarded) and a browse list; and navigation: a Back link on the client card,
+// Esc to go back, and the browser's Back button stepping through tabs and opened clients.
+// Category: "Newly onboarded" when the client-since month is within the last NEW_MONTHS months, else "Existing".
+// A per-client override (details.category = "existing" | "new") is set in Client details.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash || !window.ArmSpaceTracker) return;
+  var NEW_MONTHS = 6;
+  var $ = function (s) { return document.querySelector(s); };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+
+  function sinceMonth(s) {              // "Feb 2026" / "2025" / "2026-02-10" -> months since epoch, or null
+    s = String(s || '').trim();
+    var m = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{4})$/), y;
+    if (m && MON[m[1].toLowerCase()] != null) return +m[2] * 12 + MON[m[1].toLowerCase()];
+    if ((m = s.match(/^(\d{4})-(\d{2})/))) return +m[1] * 12 + (+m[2] - 1);
+    if ((y = s.match(/^(\d{4})$/))) return +y[1] * 12 + 11; // a bare year: the latest month it could be
+    return null;
+  }
+  function details(name) {   // the most recently saved record for this client (there can be more than one)
+    var rows = (dash.data('details').data || []).filter(function (r) { return r.client === name; });
+    rows.sort(function (a, b) { return String(b.savedAt || '').localeCompare(String(a.savedAt || '')); });
+    return rows[0] || {};
+  }
+  function category(name) {
+    var d = details(name);
+    if (d.category === 'new' || d.category === 'existing') return d.category;
+    var s = sinceMonth(d.onboarded);
+    if (s == null) return 'existing';
+    var now = new Date(), cur = now.getFullYear() * 12 + now.getMonth();
+    return cur - s < NEW_MONTHS ? 'new' : 'existing';
+  }
+  window.ArmSpaceTracker.category = category;
+  var LABEL = { existing: 'Existing client', new: 'Newly onboarded' };
+
+  // ---- category filter + browse list (shown when no client is open) ---------------------------------------------
+  var card = $('#client-card'), pick = $('#adv-pick'), none = $('#card-none'), body = $('#card-body');
+  if (!card || !pick || !body) return;
+  var cat = 'all';
+  var cats = el('div', 'cl-cats');
+  cats.setAttribute('role', 'tablist');
+  [['all', 'All clients'], ['existing', 'Existing'], ['new', 'Newly onboarded']].forEach(function (c) {
+    var b = el('button', 'cl-cat');
+    b.type = 'button'; b.dataset.c = c[0]; b.setAttribute('role', 'tab');
+    b.innerHTML = '<span>' + c[1] + '</span><span class="cl-cat-n"></span>';
+    b.addEventListener('click', function () { cat = c[0]; dash.draw('cl-browse'); });
+    cats.append(b);
+  });
+  var searchRow = pick.closest('.adv-row');
+  card.insertBefore(cats, searchRow);
+  var browse = el('div', 'cl-browse');
+  browse.setAttribute('data-draw', 'cl-browse');
+  card.insertBefore(browse, body);
+  if (none) none.remove();
+
+  // the search suggestions follow the chosen category
+  var listEl = document.getElementById('adv-client-list');
+  var drawList = function () {
+    if (!listEl) return;
+    var names = (dash.data('clients').data || []).map(function (r) { return r.client; })
+      .filter(function (n) { return cat === 'all' || category(n) === cat; }).sort(function (a, b) { return a.localeCompare(b); });
+    listEl.replaceChildren.apply(listEl, names.map(function (n) { var o = document.createElement('option'); o.value = n; return o; }));
+  };
+
+  var INR = function (v) { return v ? (window.ADVfmt ? window.ADVfmt.inrSym(v) : '₹' + v) : '—'; };
+  dash.draw('cl-browse', function (box) {
+    var book = dash.data('book').data || [];
+    var counts = { all: book.length, existing: 0, new: 0 };
+    book.forEach(function (r) { counts[category(r.client)]++; });
+    cats.querySelectorAll('.cl-cat').forEach(function (b) {
+      b.classList.toggle('is-on', b.dataset.c === cat);
+      b.setAttribute('aria-selected', b.dataset.c === cat ? 'true' : 'false');
+      b.querySelector('.cl-cat-n').textContent = counts[b.dataset.c];
+    });
+    drawList();
+    box.replaceChildren();
+    if (window.ADV && window.ADV.selected) { box.hidden = true; return; }
+    box.hidden = false;
+    var rows = book.filter(function (r) { return cat === 'all' || category(r.client) === cat; });
+    if (cat === 'new') rows.sort(function (a, b) { return (sinceMonth(details(b.client).onboarded) || 0) - (sinceMonth(details(a.client).onboarded) || 0); });
+    else rows.sort(function (a, b) { return (Number(b.aum) || 0) - (Number(a.aum) || 0); });
+    var head = el('div', 'cl-browse-head');
+    head.append(el('p', 'cl-browse-note', cat === 'new'
+      ? 'Clients who joined in the last ' + NEW_MONTHS + ' months, newest first.'
+      : cat === 'existing' ? 'Established clients, largest first.' : 'Every client, largest first. Search above or pick one below.'));
+    box.append(head);
+    if (!rows.length) {
+      box.append(el('p', 'cl-empty', cat === 'new'
+        ? 'No newly onboarded clients. A client counts as new when their "client since" month is in the last ' + NEW_MONTHS + ' months, or when you set it in Client details.'
+        : 'No clients here yet.'));
+      return;
+    }
+    var table = el('div', 'cl-table');
+    var th = el('div', 'cl-tr cl-th');
+    ['Client', 'Stage', 'Client since', 'AUM', 'Next follow-up'].forEach(function (t) { th.append(el('span', null, t)); });
+    table.append(th);
+    rows.forEach(function (r) {
+      var tr = el('button', 'cl-tr');
+      tr.type = 'button';
+      var name = el('span', 'cl-name', r.client);
+      if (category(r.client) === 'new') name.append(el('span', 'cl-new', 'New'));
+      tr.append(name, el('span', null, r.stage || '—'), el('span', null, details(r.client).onboarded || '—'),
+        el('span', 'cl-num', INR(r.aum)), el('span', null, r.nextFollow && window.ADVfmt ? window.ADVfmt.date(r.nextFollow) : '—'));
+      tr.addEventListener('click', function () { window.ADVselect(r.client, true); });
+      table.append(tr);
+    });
+    box.append(table);
+  });
+
+  // ---- category on the profile, and the override in Client details ----------------------------------------------
+  var origCard = null;
+  function decorateProfile() {
+    var name = window.ADV && window.ADV.selected;
+    var tags = document.querySelector('.cp-tags');
+    if (!name || !tags || tags.querySelector('.cp-tag-cat')) return;
+    var c = category(name);
+    var t = el('span', 'cp-tag cp-tag-cat' + (c === 'new' ? ' is-new' : ''), LABEL[c]);
+    tags.insertBefore(t, tags.firstChild);
+  }
+  new MutationObserver(decorateProfile).observe(body, { childList: true, subtree: true });
+
+  var form = $('#detail-form .adv-form');
+  if (form) {
+    var lab = el('label');
+    lab.append(document.createTextNode('Category'));
+    var sel = el('select', 'dash-select adv-input');
+    sel.id = 'd-category';
+    sel.innerHTML = '<option value="">Auto (from client-since date)</option><option value="existing">Existing client</option><option value="new">Newly onboarded</option>';
+    lab.append(sel);
+    var saveRow = form.querySelector('.full.adv-row');
+    form.insertBefore(lab, saveRow);
+    sel.addEventListener('change', async function () {
+      var name = window.ADV && window.ADV.selected;
+      if (!name) return;
+      try {
+        var c = await Promise.all([claude.use('db'), claude.use('user')]);
+        var cur = Object.assign({}, details(name));
+        delete cur.id;
+        await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/clients/' + window.ADVfmt.slug(name))
+          .set(Object.assign(cur, { client: name, category: sel.value, savedAt: new Date().toISOString() }));
+      } catch (e) { /* the save bar shows the error */ }
+    });
+  }
+
+  // ---- navigation: back link, Esc, browser Back --------------------------------------------------------------------
+  var back = el('button', 'cl-back');
+  back.type = 'button';
+  back.innerHTML = '<span aria-hidden="true">←</span> <span class="cl-back-lbl">Back to clients</span>';
+  body.insertBefore(back, body.firstChild);
+  var cameFrom = null;   // the tab the client was opened from, when it wasn't Clients
+
+  var restoring = false;
+  function currentTab() { var t = document.querySelector('.as-tab.is-on'); return t ? t.dataset.tab : 'today'; }
+  function push(state) {
+    if (restoring) return;
+    var s = history.state && history.state.armspace;
+    if (s && s.tab === state.tab && s.client === state.client) return;
+    history.pushState({ armspace: state }, '');
+  }
+
+  function closeClient(opts) {
+    window.ADV = window.ADV || {};
+    window.ADV.selected = null;
+    body.classList.add('adv-off');
+    pick.value = '';
+    dash.draw('card'); dash.draw('cl-browse');
+    if (!opts || opts.focus !== false) pick.focus({ preventScroll: true });
+  }
+  function goBack() {
+    if (history.state && history.state.armspace && history.state.armspace.client) { history.back(); return; }
+    if (cameFrom) { var t = cameFrom; cameFrom = null; window.ArmSpaceTracker.show(t); }
+    else { closeClient(); window.scrollTo({ top: 0 }); }
+  }
+  back.addEventListener('click', goBack);
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !window.ADV || !window.ADV.selected || currentTab() !== 'clients') return;
+    if (document.querySelector('.as-dd-panel:not([hidden])') || document.querySelector('.lg-menu:not([hidden])')) return;
+    goBack();
+  });
+
+  var origShow = window.ArmSpaceTracker.show;
+  window.ArmSpaceTracker.show = function (id, target) {
+    origShow(id, target);
+    push({ tab: id, client: id === 'clients' && window.ADV ? window.ADV.selected || null : null });
+  };
+  document.querySelectorAll('.as-tab').forEach(function (b) {
+    b.addEventListener('click', function () { push({ tab: b.dataset.tab, client: null }); if (b.dataset.tab === 'clients') cameFrom = null; });
+  });
+
+  function wrapSelect() {
+    if (!window.ADVselect || window.ADVselect.__armspace) return !!window.ADVselect;
+    var orig = window.ADVselect;
+    window.ADVselect = function (name, scroll) {
+      var from = currentTab();
+      var ok = orig.apply(this, arguments);
+      if (ok) {
+        cameFrom = from !== 'clients' ? from : cameFrom;
+        back.querySelector('.cl-back-lbl').textContent = cameFrom ? 'Back to ' + (document.querySelector('#as-tab-' + cameFrom) || {}).textContent : 'Back to clients';
+        if (currentTab() !== 'clients') origShow('clients');
+        var dc = document.querySelector('#d-category');
+        if (dc) dc.value = details(name).category || '';
+        push({ tab: 'clients', client: name });
+        dash.draw('cl-browse');
+        window.scrollTo({ top: 0 });
+      }
+      return ok;
+    };
+    window.ADVselect.__armspace = true;
+    return true;
+  }
+  if (!wrapSelect()) { var tries = 0, t = setInterval(function () { if (wrapSelect() || ++tries > 50) clearInterval(t); }, 100); }
+
+  window.addEventListener('popstate', function (e) {
+    var s = e.state && e.state.armspace;
+    restoring = true;
+    try {
+      if (!s) { origShow('today'); closeClient({ focus: false }); return; }
+      origShow(s.tab);
+      if (s.tab === 'clients' && s.client) window.ADVselect(s.client, false);
+      else if (s.tab === 'clients' || (window.ADV && window.ADV.selected)) { closeClient({ focus: false }); cameFrom = null; }
+    } finally { restoring = false; }
+  });
+  history.replaceState({ armspace: { tab: currentTab(), client: null } }, '');
+  dash.draw('cl-browse');
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Less on screen: meetings show upcoming only (Completed / Cancelled behind a link), the duplicate charts and
+// meeting tiles are parked out of sight, and Client details folds behind "Edit details".
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash) return;
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  // meetings: footer link instead of the three-way switch
+  var list = document.querySelector('#meeting-list'), seg = list && list.querySelector('.as-seg');
+  if (list && seg) {
+    var foot = el('div', 'mt-foot');
+    list.append(foot);
+    var btn = function (v) { return seg.querySelector('.as-seg-btn[data-view="' + v + '"]'); };
+    var draw = function () {
+      foot.replaceChildren();
+      var on = seg.querySelector('.as-seg-btn.is-on');
+      var cur = on ? on.dataset.view : 'upcoming';
+      var n = function (v) { var b = btn(v); return b ? b.querySelector('.as-seg-n').textContent : '0'; };
+      if (cur !== 'upcoming') {
+        var head = el('p', 'mt-viewing', cur === 'done' ? 'Completed meetings' : 'Cancelled meetings');
+        var back = el('button', 'lg-link', '← Upcoming');
+        back.type = 'button';
+        back.addEventListener('click', function () { btn('upcoming').click(); });
+        foot.append(head, back);
+        list.classList.add('is-history');
+        return;
+      }
+      list.classList.remove('is-history');
+      [['done', 'Completed'], ['cancelled', 'Cancelled']].forEach(function (v, i) {
+        if (i) foot.append(el('span', 'mt-dot', '·'));
+        var b = el('button', 'lg-link mt-link', v[1] + ' ' + n(v[0]));
+        b.type = 'button';
+        b.addEventListener('click', function () { btn(v[0]).click(); });
+        foot.append(b);
+      });
+    };
+    new MutationObserver(draw).observe(seg, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+    draw();
+  }
+  // parked: the meeting tiles and the two status charts (Today and the figures above already say the same)
+  ['#meetings', '#charts'].forEach(function (s) { var n = document.querySelector(s); if (n) n.hidden = true; });
+
+  // client card: details fold away
+  var det = document.querySelector('#detail-form');
+  if (det) {
+    var h = det.querySelector('.adv-h2');
+    var tog = el('button', 'lg-link cd-toggle', 'Edit details');
+    tog.type = 'button';
+    tog.setAttribute('aria-expanded', 'false');
+    if (h) { var row = el('div', 'cd-head'); h.replaceWith(row); row.append(h, tog); }
+    det.classList.add('is-folded');
+    tog.addEventListener('click', function () {
+      var open = det.classList.toggle('is-folded') === false;
+      tog.textContent = open ? 'Done' : 'Edit details';
+      tog.setAttribute('aria-expanded', String(open));
+    });
+  }
+})();
+
+// Follow-ups & reviews: follow-ups are worked from Today, so the action list here is just "Reviews due".
+(function () {
+  var actions = document.querySelector('#actions');
+  if (!actions) return;
+  var rev = actions.querySelector('#tab-review');
+  if (rev) rev.click();
+  var tabs = actions.querySelector('.adv-tabs');
+  if (tabs) tabs.hidden = true;
+  var h = actions.querySelector('.adv-h2');
+  if (h) h.textContent = 'Reviews due';
+  var sub = actions.querySelector('.adv-sub');
+  if (sub) sub.textContent = 'Clients whose quarterly review is due or past due. Click a name to open their card and book the review.';
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Clients, simplified: no "Find a client" heading (the search box stays), no Client details form, and the
+// conversation history sits beside "Log a conversation" where the details used to be. SIP is edited on the card.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  var card = document.querySelector('#client-card');
+  if (!card) return;
+  var h = card.querySelector(':scope > .adv-h2');
+  if (h) h.hidden = true;
+  var det = card.querySelector('#detail-form');
+  var hist = card.querySelector('#history'), list = card.querySelector('.adv-hist');
+  if (det && hist && list) {
+    var sep = hist.previousElementSibling;
+    if (sep && sep.matches('hr.adv-sep')) sep.remove();
+    var col = document.createElement('div');
+    col.id = 'history-col';
+    col.append(hist, list);
+    det.replaceWith(col);
+    det.hidden = true;
+    col.after(det);  // kept (hidden) so the tracker's own code still finds its fields
+  }
 })();

@@ -274,7 +274,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     load().then(function () {
       started = true; renderAll();
       var n = (store.clients || []).length;
-      status(n ? 'Saved in your ArmSpace account · ' + n + ' clients'
+      status(n ? 'Loaded ' + n + ' clients'
                : 'Your tracker is empty · use "Restore backup" to bring in an export (tracker-data.json)');
     }).catch(function (e) { status(e.message, true); });
   };

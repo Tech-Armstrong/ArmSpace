@@ -787,6 +787,8 @@ body.notes-open .notes { visibility: visible; }
 
 /* Client Tracker workspace: the tracker page fills the stage */
 .stage-tracker { display: flex; flex-direction: column; }
+.stage-tracker > .tracker-head { display: none; }
+@media (max-width: 860px) { .stage-tracker > .tracker-head { display: flex; } }
 .tracker-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--sheet); }
 .rail-note { margin: 0 6px 10px; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
 .rail-note strong { color: var(--ink); font-weight: 600; }
@@ -799,3 +801,15 @@ body.notes-open .notes { visibility: visible; }
 .home-card:nth-child(3) .home-card-icon { background: var(--ask); color: var(--ink-2); }
 .home-card:nth-child(3):hover .home-card-icon { background: var(--ink-2); color: var(--raised); }
 @media (max-width: 860px) { .home-grid { grid-template-columns: 1fr; } }
+
+/* sign-in: bigger brand, and a small spinner while checking */
+.brand-lg .brand-logo { height: 56px; }
+.brand-lg .brand-name { font-size: 38px; letter-spacing: -.02em; }
+.brand-lg { gap: 14px; }
+.signin-wait .signin-lede { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.signin-spinner {
+  flex: none; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--rule-strong); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .signin-spinner { animation: none; } }
+@media (max-width: 480px) { .brand-lg .brand-logo { height: 44px; } .brand-lg .brand-name { font-size: 30px; } }

@@ -80,10 +80,7 @@ export default function Rail({
             Follow-ups, quarterly reviews, reminders, meetings and references for your clients, with every
             conversation you log.
           </p>
-          <p className="rail-note">
-            Saved in your ArmSpace account and visible only to you. To bring in an existing export, use
-            <strong> Restore backup</strong> in the tracker’s toolbar.
-          </p>
+         
         </div>
       ) : mode === "meetings" ? (
         <div className="rail-section">

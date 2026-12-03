@@ -716,14 +716,11 @@ export default function App() {
 
         {trackerOpened && (
           <main className="stage stage-tracker" hidden={!tracker} aria-label="Client Tracker">
-            <header className="stage-head">
+            {/* the tracker page has its own title bar; this strip only appears on narrow screens, for the menu */}
+            <header className="stage-head tracker-head">
               <button className="icon-btn only-narrow" type="button" aria-label="Open menu" onClick={() => setRailOpen(true)}>
                 <Icon name="menu" />
               </button>
-              <div className="stage-title">
-                <span id="stageTitle">Client Tracker</span>
-                <span className="stage-sub">Follow-ups, reviews, reminders and references · saved to your account</span>
-              </div>
             </header>
             {/* same origin: the page reads and saves /api/tracker with the sign-in cookie (only this user's data) */}
             <iframe className="tracker-frame" src="/tracker/index.html" title="Client Tracker" />

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
@@ -36,7 +36,7 @@ export default function SignIn({
         {step === "manager" && (
           <ManagerStep email={email} eod={eod} busy={busy} error={error} onSubmit={onManager} onBack={onBack} />
         )}
-        {step === "loading" && <p className="signin-lede signin-wait">Checking your sign-in…</p>}
+        {step === "loading" && <Checking />}
       </div>
     </div>
   );
@@ -237,5 +237,26 @@ function ConnectStep({ email, steps, busy, error, onConnect, onBack }) {
         <button className="link" type="button" onClick={onBack}>Sign out</button>
       </div>
     </>
+  );
+}
+
+/** "Checking your sign-in…", with a progress note when the server is slow (e.g. it has just started). */
+function Checking() {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const t = setInterval(() => setSecs(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const note = secs >= 20 ? "Still connecting. The server is waking up; this only happens after it restarts."
+    : secs >= 5 ? "Connecting to your Gmail and apps…" : "";
+  return (
+    <div className="signin-wait" role="status" aria-live="polite">
+      <p className="signin-lede">
+        <span className="signin-spinner" aria-hidden="true" />
+        Checking your sign-in…
+      </p>
+      {note && <p className="field-help">{note}</p>}
+    </div>
   );
 }
