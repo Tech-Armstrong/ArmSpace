@@ -145,8 +145,57 @@ def preview(user_id: str, args: dict) -> list[dict]:
         "tool": "GMAIL_SEND_EMAIL",
         "kind": "eod",  # the web app offers "Add points" on this card
         "arguments": {"to": r["to"], **({"cc": r["cc"]} if r["cc"] else {}), "subject": args.get("subject", ""),
+                      **_work_report_preview(user_id, args),
                       "body": final_body(args.get("body_html", "")), "is_html": True},
     }]
+
+
+def _report_day(value, subject: str = "") -> "date | None":
+    """The EOD's day: report_date (YYYY-MM-DD), else a date in the subject ("EOD Report – 04 Dec 2026"), else today."""
+    from datetime import date, datetime
+
+    from datetime_tools import TZ
+
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        pass
+    m = re.search(r"(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", subject or "")
+    if m:
+        try:  # "Dec" and "December" both start with the 3-letter month
+            return datetime.strptime(f"{m.group(1)} {m.group(2)[:3]} {m.group(3)}", "%d %b %Y").date()
+        except ValueError:
+            pass
+    return datetime.now(TZ).date()
+
+
+def _uses_work_report(user_id: str) -> bool:
+    """Tech & Automation EODs always carry the Daily Work Report."""
+    return auth.get_role(user_id) == "Tech & Automation"
+
+
+def _work_rows(user_id: str, args: dict) -> list[dict]:
+    import work_report
+
+    if not _uses_work_report(user_id):
+        return work_report.clean_rows(args.get("work_rows"))
+    rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"))
+    return work_report.allocate_times(rows)  # the 8:30 working day split by each task's weight
+
+
+def _work_report_preview(user_id: str, args: dict) -> dict:
+    """The approval card line for the Daily Work Report workbook (Tech & Automation, or a report with work_rows)."""
+    import work_report
+
+    rows = _work_rows(user_id, args)
+    if not rows:
+        return {"work_report": "Not attached: the report has no numbered headings to fill in."}             if _uses_work_report(user_id) else {}
+    day = _report_day(args.get("report_date"), args.get("subject", ""))
+    if not work_report.get(user_id):
+        return {"work_report": f"Not attached: the Daily Work Report template isn't at {work_report.TEMPLATE}."}
+    # shown in the card's attachment list (as a file), with the rows it adds
+    return {"work_report_file": {"name": work_report.attachment_name(day), "day": f"{day:%d %b %Y}",
+                                 "rows": [{k: r[k] for k in ("activity", "time_taken", "status")} for r in rows]}}
 
 
 def final_body(body_html: str) -> str:
@@ -156,7 +205,25 @@ def final_body(body_html: str) -> str:
     return fix_back_office_summary(body_html)
 
 
-def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None = None) -> dict:
+def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
+    """The day's rows written into the user's workbook, saved to a temporary file for the email (None if not used)."""
+    import work_report
+
+    rows = _work_rows(user_id, args)
+    day = _report_day(args.get("report_date"), args.get("subject", ""))
+    doc = work_report.get(user_id) if rows else None
+    if not doc:
+        return None
+    data, _ = work_report.fill(doc["data"], day, rows)
+    folder = UPLOAD_DIR / "_generated" / _user_dir(user_id).name
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / work_report.attachment_name(day)
+    path.write_bytes(data)
+    return path, data
+
+
+def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None = None,
+         report_date: str | None = None, work_rows: list | None = None) -> dict:
     from composio.core.models._files import FileUploadable
 
     from composio_setup import client
@@ -166,6 +233,10 @@ def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None 
             "subject": subject, "body": final_body(body_html), "is_html": True}
     c = client()
     files = list_attachments(user_id)
+    workbook = _work_report_file(user_id, {"subject": subject, "body_html": body_html,
+                                           "report_date": report_date, "work_rows": work_rows})
+    if workbook:
+        files = [*files, {"name": workbook[0].name, "path": workbook[0]}]
     if files:  # upload exactly the user's files to Composio, then hand Gmail their {name, mimetype, s3key}
         args["attachment"] = [
             FileUploadable.from_path(client=c.tools._client, file=a["path"], tool="GMAIL_SEND_EMAIL", toolkit="gmail")
@@ -178,15 +249,33 @@ def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None 
         **({"connected_account_id": account} if account else {}),
     )
     data = res if isinstance(res, dict) else getattr(res, "__dict__", {})
+    if workbook:
+        shutil.rmtree(workbook[0].parent, ignore_errors=True)
     if data.get("successful") is False or data.get("error"):
         return {"sent": False, "error": str(data.get("error") or "Gmail did not accept the email.")}
     clear_attachments(user_id)  # sent: the next EOD starts without attachments
+    if workbook:  # the filled-in workbook is the starting point for the next EOD
+        import work_report
+
+        doc = work_report.get(user_id)
+        work_report.put(user_id, doc["filename"] if doc else workbook[0].name, workbook[1])
     return {"sent": True, "to": r["to"], "cc": r["cc"], "attachments": [a["name"] for a in files]}
+
+
+TECH_ROWS_DOC = """
+            work_rows: REQUIRED for this user (Tech & Automation): exactly one row per numbered heading, in order,
+                {activity, description, weight, status ("Completed" or "WIP"), next_plan}. weight is that task's
+                share of the day as a percentage (all rows together about 100), judged from how much work it was:
+                its size and difficulty, how long its Claude Code sessions, meetings and email threads ran, and how
+                much of the report it fills. Give every row a weight. The app splits the 8:30 working day by these
+                weights into Time Taken (always adding up to 8:30), writes the rows into the user's Daily Work
+                Report workbook and attaches it; never mention it or any times in the body."""
 
 
 def eod_tools(user_id: str) -> list:
     @tool(TOOL_NAME)
-    def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None) -> dict:
+    def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None,
+                        report_date: str | None = None, work_rows: list[dict] | None = None) -> dict:
         """Send the user's EOD report by email. ALWAYS use this for EOD reports, never GMAIL_SEND_EMAIL.
 
         The app adds the recipients itself (the reporting manager and the fixed EOD list in To, the fixed Cc list in Cc), so never
@@ -198,9 +287,13 @@ def eod_tools(user_id: str) -> list:
             subject: e.g. "EOD Report – 24 Nov 2026".
             body_html: The full report in simple HTML (<p>, <strong>, <br>), in the EOD shape from your instructions.
             extra_cc: Only if the user explicitly asks to copy someone else in; otherwise leave empty.
+            report_date: The day the EOD covers, YYYY-MM-DD. Always give it.
+            work_rows: Only when your instructions ask for Daily Work Report rows: one per numbered heading,
+                {activity, description, time_taken ("H:MM"), status ("Completed" or "WIP"), next_plan}. The app
+                writes them into the user's workbook and attaches it; never mention the workbook in the body.
         """
         try:
-            return send(user_id, subject, body_html, extra_cc)
+            return send(user_id, subject, body_html, extra_cc, report_date, work_rows)
         except Exception as e:  # network, expired Google connection, ...
             return {"sent": False, "error": str(e)}
 
@@ -213,4 +306,9 @@ def eod_tools(user_id: str) -> list:
         except ValueError as e:
             return str(e)
 
+    if _uses_work_report(user_id):  # make the rows (with time taken) part of the tool's own contract
+        doc = send_eod_report.description
+        start = doc.find("work_rows:")
+        if start != -1:
+            send_eod_report.description = doc[:start].rstrip() + TECH_ROWS_DOC
     return [send_eod_report, save_my_name]

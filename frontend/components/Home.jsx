@@ -4,7 +4,7 @@ import Icon from "./Icon";
 import { formatDate } from "@/lib/utils";
 
 /** Shown right after sign-in: pick the Meetings workspace (Granola) or the EOD workspace (email reports). */
-export default function Home({ userId, granola, showTracker, onPick, onSwitchUser }) {
+export default function Home({ userId, granola, showTracker, showWorkbench, onPick, onSwitchUser, onPreviewDashboard }) {
   const first = userId.split("@")[0].split(/[._-]/)[0];
   const name = first ? first.charAt(0).toUpperCase() + first.slice(1) : "";
   return (
@@ -14,7 +14,7 @@ export default function Home({ userId, granola, showTracker, onPick, onSwitchUse
         <Brand />
         <p className="welcome-date home-date">{formatDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</p>
         <h1>{name ? `Hi ${name}, what are you working on?` : "What are you working on?"}</h1>
-        <div className={`home-grid${showTracker ? " has-3" : ""}`}>
+        <div className={`home-grid${showTracker && showWorkbench ? " has-4" : showTracker || showWorkbench ? " has-3" : ""}`}>
           <button type="button" className="home-card" onClick={() => onPick("meetings")}>
             <span className="home-card-icon"><Icon name="calendar" /></span>
             <span className="home-card-label">Meetings</span>
@@ -43,7 +43,22 @@ export default function Home({ userId, granola, showTracker, onPick, onSwitchUse
             <span className="home-card-status is-ok"><Icon name="check" /><span>Saved to your account</span></span>
           </button>
           )}
+          {showWorkbench && (
+          <button type="button" className="home-card" onClick={() => onPick("workbench")}>
+            <span className="home-card-icon"><Icon name="flow" /></span>
+            <span className="home-card-label">Workbench</span>
+            <span className="home-card-hint">
+              Your Claude Code projects as a live map and a board: start dates, status and recent sessions.
+            </span>
+            <span className="home-card-status is-ok"><Icon name="check" /><span>From your Claude Code</span></span>
+          </button>
+          )}
         </div>
+        {onPreviewDashboard && (
+          <p className="home-foot">
+            <button type="button" className="link" onClick={onPreviewDashboard}>Preview the CEO dashboard</button>
+          </p>
+        )}
         <p className="home-foot">
           Signed in as <strong>{userId}</strong> · <button type="button" className="link" onClick={onSwitchUser}>Switch account</button>
         </p>

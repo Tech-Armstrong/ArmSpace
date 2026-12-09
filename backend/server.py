@@ -19,6 +19,7 @@ Agent (need the device cookie of the session's user):
 
 A Turn is {status: "done", reply, todos} or {status: "needs_approval", approvals: [...]}.
 """
+import json
 import os
 import socket
 import threading
@@ -26,10 +27,14 @@ from contextlib import asynccontextmanager
 import sys
 import time
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+from dotenv import load_dotenv
+
+load_dotenv()
+import netfix  # noqa: E402,F401 - IPv4 first for every outgoing connection (see netfix.py)
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -41,6 +46,7 @@ from langgraph.types import Command
 from pydantic import BaseModel
 
 import auth
+import claude_code
 import company_holidays
 import composio_setup as cs
 import db
@@ -50,6 +56,9 @@ import clients
 import summaries
 import tracker
 import upcoming
+import work_report
+import workbench
+import dashboard
 from agent import make_agent, pending_writes
 from chat import OUTPUT_DIR, append_turn, new_transcript
 
@@ -179,6 +188,7 @@ class NewSession(BaseModel):
     role: str | None = None  # one of db.ROLES; saved once the device is verified as this user
     has_manager: bool | None = None  # "Do you have a reporting manager?" (Cc on EOD reports)
     manager_email: str | None = None
+    person: str | None = None  # on a shared team login (auth.shared_logins): whose account, by name
 
 
 class ManagerIn(BaseModel):
@@ -242,7 +252,7 @@ def _manager_answer(user_id: str, has_manager: bool | None, manager_email: str |
 
 def _eod_info(user_id: str) -> dict:
     m = auth.get_manager(user_id)
-    return {**m, **eod.fixed_recipients()}
+    return {**m, **eod.fixed_recipients(), "workbench": workbench.is_member(user_id)}
 
 
 @app.get("/api/apps")
@@ -262,7 +272,10 @@ async def me(request: Request):
     user_id = current_user(request)
     role = await run_in_threadpool(auth.get_role, user_id) if user_id else None
     info = await run_in_threadpool(_eod_info, user_id) if user_id else eod.fixed_recipients()
-    return {"user_id": user_id, "role": role, "roles": db.ROLES, "started_at": STARTED_AT, **info}
+    return {"user_id": user_id, "role": role, "roles": db.ROLES, "started_at": STARTED_AT,
+            "shared_logins": auth.shared_logins(), "shared_people": auth.team_emails(), "leaders": auth.leaders(),
+            "dashboard_preview": bool(user_id) and auth.dashboard_preview()
+            and await run_in_threadpool(workbench.is_member, user_id), **info}
 
 
 @app.post("/api/manager")
@@ -278,11 +291,75 @@ async def set_manager(body: ManagerIn, request: Request):
     return await run_in_threadpool(_eod_info, user_id)
 
 
+def _shared_defaults(user_id: str, person: str | None) -> None:
+    """A person on a shared login: their name (sign-off on EODs, Workbench) and no reporting manager, unless set."""
+    if not auth.get_display_name(user_id):
+        name = " ".join((person or "").split()) or auth._name_from_email(user_id)
+        auth.set_display_name(user_id, name)
+    if auth.get_manager(user_id).get("has_manager") is None:
+        auth.set_manager(user_id, False, None)
+
+
+@app.get("/api/profiles")
+async def profiles(request: Request):
+    """Everyone with a profile on the signed-in person's shared login (e.g. techops@...), to clean up duplicates."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    login = auth.login_for(user_id)
+    if not login:
+        return {"login": None, "profiles": []}
+    found = await run_in_threadpool(auth.shared_profiles, login)
+    return {"login": login, "profiles": [{**p, "you": p["id"] == user_id} for p in found]}
+
+
+@app.delete("/api/profiles/{profile_id}")
+async def delete_profile(profile_id: str, request: Request):
+    """Delete another profile on the same shared login (e.g. one made by typing a name differently), with its data."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    target = auth.normalize_email(profile_id)
+    if not target or not auth.login_for(user_id) or auth.login_for(target) != auth.login_for(user_id):
+        raise HTTPException(403, "You can only delete profiles on your own shared login.")
+    if not auth.is_profile(target):
+        raise HTTPException(400, "That's a team member's own account; it can't be deleted here.")
+    if target == user_id:
+        raise HTTPException(400, "You can't delete the profile you're signed in with. Sign in as another one first.")
+    try:
+        accounts = await run_in_threadpool(auth.delete_profile, target)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    for account in accounts:  # their Composio connections (best effort: the rows are gone either way)
+        try:
+            await run_in_threadpool(cs.delete_account, account)
+        except Exception:
+            pass
+    with _lock:
+        _agents.pop(target, None)
+    for sid in [k for k, v in _sessions.items() if v["user_id"] == target]:
+        _sessions.pop(sid, None)
+    return {"deleted": target}
+
+
 @app.post("/api/session")
 async def create_session(body: NewSession, request: Request):
     user_id = auth.normalize_email(body.user_id)
     if not user_id:
         raise HTTPException(400, "Enter a valid email address.")
+    if user_id in auth.shared_logins():  # the team's shared login: each person has their own account on it
+        if not (body.person or "").strip():
+            return {"status": "choose_name", "user_id": user_id}
+        try:
+            user_id = await run_in_threadpool(auth.match_person, user_id, body.person)  # same name -> same person
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+    shared = auth.is_shared(user_id)
+    if shared:  # always Tech & Automation; no role or manager question
+        body.role = auth.SHARED_ROLE
+    leader = auth.is_leader(user_id)
+    if leader:  # the CEO: no role or manager question; set once the device is verified
+        body.role, body.has_manager = None, None
     try:
         steps = await run_in_threadpool(cs.toolkit_status, user_id)
     except Exception as e:  # bad API key, network, etc.
@@ -295,6 +372,10 @@ async def create_session(body: NewSession, request: Request):
         return {"status": "sign_in", "user_id": user_id, "steps": [s for s in steps if not s.get("optional")]}
     if body.role:  # verified device: the role they picked is theirs to set
         await run_in_threadpool(auth.set_role, user_id, body.role)
+    if shared:
+        await run_in_threadpool(_shared_defaults, user_id, body.person)
+    if leader:
+        await run_in_threadpool(auth.make_leader, user_id)
     if manager:
         await run_in_threadpool(auth.set_manager, user_id, manager["has_manager"], manager["manager_email"])
     role = await run_in_threadpool(auth.get_role, user_id)
@@ -337,6 +418,14 @@ async def connect(body: ConnectIn, request: Request):
         raise HTTPException(400, "Enter a valid email address.")
     if toolkit not in cs.ALL_TOOLKITS:
         raise HTTPException(400, "Unknown app.")
+    if user_id in auth.shared_logins():
+        raise HTTPException(400, "This is the team's shared login: enter your name first.")
+    if auth.is_shared(user_id):
+        body.role = auth.SHARED_ROLE
+    if auth.is_leader(user_id):
+        body.role, body.has_manager = None, None
+    if toolkit not in await run_in_threadpool(cs.user_toolkits, user_id):  # e.g. Google Calendar is for RMs only
+        raise HTTPException(403, "That app isn't available for your role.")
     if toolkit != VERIFY_TOOLKIT and current_user(request) != user_id:
         raise HTTPException(401, "Sign in with Google first.")
     state = auth.new_pending(user_id, toolkit, body.role, _manager_answer(user_id, body.has_manager, body.manager_email))
@@ -366,7 +455,7 @@ def _finish_sign_in(p: dict, device_user: str | None) -> tuple[str, str | None]:
     token = None
     if toolkit == VERIFY_TOOLKIT:
         address = (cs.gmail_address(user_id, account_id) or "").lower()
-        if address != user_id:
+        if address not in auth.mailboxes(user_id):  # on the team login: its mailbox (or a dedicated person's own)
             cs.delete_account(account_id)  # never keep someone else's mailbox under this id
             return f"/?auth_error=mismatch&got={quote(address or 'unknown')}", None
         token = auth.issue_device(user_id)
@@ -466,6 +555,228 @@ async def save_tracker(body: TrackerIn, request: Request):
         return JSONResponse(status_code=409, content={"detail": str(e), "current": e.current})
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+# ---------- Claude Code (Tech & Automation): see claude_code.py ----------
+async def _tech_user(request: Request) -> str:
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    if not await run_in_threadpool(workbench.is_member, user_id):
+        raise HTTPException(403, f"Claude Code and the Workbench are only for the {claude_code.ROLE} team.")
+    return user_id
+
+
+def _today_range() -> tuple[datetime, datetime]:
+    from datetime_tools import TZ
+
+    now = datetime.now(TZ)
+    lo = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return lo, lo + timedelta(days=1)
+
+
+@app.get("/api/claude-code")
+async def claude_code_status(request: Request):
+    """Tech & Automation: connected computers, last upload, today's sessions."""
+    user_id = await _tech_user(request)
+    return await run_in_threadpool(claude_code.status, user_id, *_today_range())
+
+
+@app.post("/api/claude-code/connect")
+async def claude_code_connect(request: Request):
+    """A new upload key for one computer, and the one-line command that installs the uploader with it.
+    The key is shown only in this answer; the server keeps only its hash."""
+    user_id = await _tech_user(request)
+    base = app_base_url(request)
+    token = await run_in_threadpool(claude_code.issue_token, user_id)
+    script = f"{base}/api/claude-code/uploader.py"
+    return {
+        "server": base,
+        "token": token,
+        "commands": {
+            "windows": (f'$ErrorActionPreference="Stop"; $d="$HOME\\.armspace"; New-Item -ItemType Directory -Force $d | Out-Null; '
+                        f'irm "{script}" -OutFile "$d\\armspace_claude_sync.py"; '
+                        f'python "$d\\armspace_claude_sync.py" connect --server "{base}" --token "{token}"'),
+            "unix": (f'mkdir -p ~/.armspace && curl -fsSL "{script}" -o ~/.armspace/armspace_claude_sync.py && '
+                     f'python3 ~/.armspace/armspace_claude_sync.py connect --server "{base}" --token "{token}"'),
+        },
+    }
+
+
+@app.post("/api/claude-code/disconnect")
+async def claude_code_disconnect(request: Request):
+    """Revoke every upload key of the signed-in user. Sessions already uploaded stay."""
+    user_id = await _tech_user(request)
+    removed = await run_in_threadpool(claude_code.revoke_all, user_id)
+    return {"revoked": removed, **(await run_in_threadpool(claude_code.status, user_id, *_today_range()))}
+
+
+@app.get("/api/claude-code/uploader.py")
+async def claude_code_uploader():
+    """The uploader script people run on their own computer (no secrets in it)."""
+    return FileResponse(ROOT / "armspace_claude_sync.py", media_type="text/x-python",
+                        filename="armspace_claude_sync.py")
+
+
+MAX_CLAUDE_UPLOAD = 10 * 1024 * 1024
+
+
+async def _key_user(request: Request, machine: str | None = None) -> str:
+    """The owner of the upload key in `Authorization: Bearer acc_...`, if they are still Tech & Automation."""
+    header = request.headers.get("authorization") or ""
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    user_id = await run_in_threadpool(claude_code.token_user, token, machine)
+    if not user_id:
+        raise HTTPException(401, "This upload key isn't valid any more. Connect Claude Code again in ArmSpace.")
+    if not await run_in_threadpool(workbench.is_member, user_id):
+        raise HTTPException(403, f"You aren't on the {claude_code.ROLE} team in ArmSpace, so Claude Code isn't used.")
+    return user_id
+
+
+@app.post("/api/claude-code/ping")
+async def claude_code_ping(request: Request):
+    body = await request.json() if int(request.headers.get("content-length") or 0) else {}
+    return {"user_id": await _key_user(request, (body or {}).get("machine"))}
+
+
+@app.post("/api/claude-code/upload")
+async def claude_code_upload(request: Request):
+    if int(request.headers.get("content-length") or 0) > MAX_CLAUDE_UPLOAD:
+        raise HTTPException(413, "Upload too large: send fewer sessions at a time.")
+    user_id = await _key_user(request)
+    raw = await request.body()
+    if len(raw) > MAX_CLAUDE_UPLOAD:
+        raise HTTPException(413, "Upload too large: send fewer sessions at a time.")
+    try:
+        return await run_in_threadpool(claude_code.store_upload, user_id, json.loads(raw or b"{}"))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/claude-code/revoke")
+async def claude_code_revoke(request: Request):
+    """The uploader's `disconnect`: revoke the key it was called with (works even if the role has changed)."""
+    header = request.headers.get("authorization") or ""
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    if not await run_in_threadpool(claude_code.token_user, token):
+        raise HTTPException(401, "This upload key isn't valid any more.")
+    await run_in_threadpool(claude_code.revoke_token, token)
+    return {"revoked": 1}
+
+
+# ---------- Daily Work Report workbook: see work_report.py ----------
+@app.get("/api/dashboard")
+async def leadership_dashboard(request: Request):
+    """The CEO's dashboard: the Tech & Automation team's projects, deliverables, EODs, leave and Claude Code activity."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    allowed = await run_in_threadpool(auth.is_leader, user_id) or (
+        auth.dashboard_preview() and await run_in_threadpool(workbench.is_member, user_id))  # the team's preview
+    if not allowed:
+        raise HTTPException(403, "The dashboard is only for the leadership team.")
+    return await run_in_threadpool(dashboard.tech_team)
+
+
+@app.get("/api/workbench")
+async def workbench_board(request: Request):
+    """Workbench (Tech & Automation): the person's Claude Code projects with start dates, status and recent sessions."""
+    user_id = await _tech_user(request)
+    return {**(await run_in_threadpool(workbench.board, user_id)),
+            "claude_code": await run_in_threadpool(claude_code.status, user_id, *_today_range())}
+
+
+@app.post("/api/workbench/projects")
+async def workbench_add(request: Request):
+    """Add a project by hand: {name, description?, start_date?, status?}."""
+    user_id = await _tech_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Expected JSON.") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Expected a JSON object.")
+    try:
+        return await run_in_threadpool(workbench.add_project, user_id, body)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.delete("/api/workbench/projects/{key:path}")
+async def workbench_delete(key: str, request: Request):
+    user_id = await _tech_user(request)
+    try:
+        return await run_in_threadpool(workbench.delete_project, user_id, key)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+@app.patch("/api/workbench/projects/{key:path}")
+async def workbench_update(key: str, request: Request):
+    user_id = await _tech_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Expected JSON.") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Expected a JSON object.")
+    try:
+        return await run_in_threadpool(workbench.update_project, user_id, key, body)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.get("/api/work-report")
+async def work_report_status(request: Request):
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    return await run_in_threadpool(work_report.status, user_id)
+
+
+@app.post("/api/work-report/upload")
+async def work_report_upload(request: Request, file: UploadFile = File(...)):
+    """The user's own Daily Work Report workbook (.xlsx): it replaces their copy, and every EOD from now on adds its
+    rows to it."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    name = Path(file.filename or "Daily_Work_Report.xlsx").name
+    if Path(name).suffix.lower() != ".xlsx":
+        raise HTTPException(400, "Use an Excel workbook (.xlsx).")
+    data = await file.read(work_report.MAX_BYTES + 1)
+    try:
+        await run_in_threadpool(work_report.put, user_id, name, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return await run_in_threadpool(work_report.status, user_id)
+
+
+@app.delete("/api/work-report")
+async def work_report_reset(request: Request):
+    """Back to the company template: the user's own workbook is dropped."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    await run_in_threadpool(work_report.reset, user_id)
+    return await run_in_threadpool(work_report.status, user_id)
+
+
+@app.get("/api/work-report/download")
+async def work_report_download(request: Request):
+    """The user's workbook as it is now (after their last sent EOD; before that, their copy of the template)."""
+    from fastapi.responses import Response
+
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    doc = await run_in_threadpool(work_report.get, user_id)
+    if not doc:
+        raise HTTPException(404, f"The Daily Work Report template isn't at {work_report.TEMPLATE}.")
+    return Response(doc["data"], media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(doc['filename'])}"})
 
 
 @app.get("/api/meetings/upcoming")

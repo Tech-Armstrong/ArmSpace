@@ -11,7 +11,8 @@ Each RM's meetings are then sorted into folders:
     existing/<client>    someone on the list
     prospects/<client>   someone met who isn't on the list (or a row the list itself marks as a prospect)
 
-Meetings come from Granola (the last 30 days) and the Upcoming list (calendar invites, meeting emails, Granola).
+Meetings come from Granola and Google Calendar (the last 30 days) and the Upcoming list (Google Calendar, calendar
+invites, meeting emails, Granola).
 A meeting is matched to a client by email first, then by the client's name in the meeting title or attendees. For
 meetings that still don't match, the model names the outside person or company in one batch, and that name is matched
 against the list again before it becomes a prospect.
@@ -436,11 +437,28 @@ def _meetings(user_id: str) -> tuple[list[dict], dict]:
         past = past or []
     except Exception as e:  # noqa: BLE001
         past, status["granola"] = [], f"error: {e}"[:200]
+    past = [p for p in past if p["start"] <= now]
     out = [{"title": p["title"], "start": p["start"].isoformat(), "kind": "past", "granola_id": p.get("granola_id"),
             "link": None, "sources": ["granola"], "people": upcoming.people_of(p)}
-           for p in past if p["start"] <= now]
+           for p in past]
+    if upcoming.has_calendar(user_id):  # RMs with Google Calendar: its past meetings with other people too
+        try:
+            cal = upcoming.calendar_list(user_id, now - timedelta(days=PAST_DAYS), now)
+            status["calendar"] = "ok" if cal is not None else "not_connected"
+            for c in cal or []:
+                if c["start"] > now or not c["people"]:
+                    continue
+                i = next((i for i, p in enumerate(past) if upcoming._same(p, c)), None)
+                if i is not None:  # Granola recorded it: same meeting, now with the calendar's attendee list
+                    out[i]["sources"].append("calendar")
+                    out[i]["people"] += [x for x in c["people"] if x not in out[i]["people"]]
+                    continue
+                out.append({"title": c["title"], "start": c["start"].isoformat(), "kind": "past", "granola_id": None,
+                            "link": c["link"], "sources": ["calendar"], "people": c["people"]})
+        except Exception as e:  # noqa: BLE001 - Granola and the Upcoming list still work
+            status["calendar"] = f"error: {e}"[:200]
     up = upcoming.upcoming_meetings(user_id)
-    status.update({k: v for k, v in up["sources"].items() if k != "granola" or status.get("granola") != "ok"})
+    status.update({k: v for k, v in up["sources"].items() if k not in status or status[k] != "ok"})
     for m in up["meetings"]:
         out.append({**m, "kind": "upcoming"})
     return out, status

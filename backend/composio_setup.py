@@ -30,7 +30,25 @@ TOOLKITS = [t for t in _required if t not in ALWAYS_OPTIONAL]
 OPTIONAL_TOOLKITS = [t for t in _slugs(os.getenv("COMPOSIO_OPTIONAL_TOOLKITS", "granola_mcp"))
                      + [t for t in _required if t in ALWAYS_OPTIONAL] if t not in TOOLKITS]
 OPTIONAL_TOOLKITS = list(dict.fromkeys(OPTIONAL_TOOLKITS))
-ALL_TOOLKITS = TOOLKITS + OPTIONAL_TOOLKITS
+# Optional apps offered to one role only (connect them under "Connected apps"); nobody else gets their tools.
+# .env: COMPOSIO_RM_TOOLKITS=googlecalendar (comma separated; empty turns it off).
+ROLE_TOOLKITS = {
+    "Relationship Manager": [t for t in _slugs(os.getenv("COMPOSIO_RM_TOOLKITS", "googlecalendar"))
+                             if t not in TOOLKITS + OPTIONAL_TOOLKITS],
+}
+# Every app anyone may have (what a connect request may name; each user is still limited to user_toolkits()).
+ALL_TOOLKITS = list(dict.fromkeys(TOOLKITS + OPTIONAL_TOOLKITS + [t for ts in ROLE_TOOLKITS.values() for t in ts]))
+
+
+def toolkits_for(role: str | None) -> list[str]:
+    return TOOLKITS + OPTIONAL_TOOLKITS + ROLE_TOOLKITS.get(role or "", [])
+
+
+def user_toolkits(user_id: str) -> list[str]:
+    """The apps this user has: required, optional, and their role's apps (e.g. Google Calendar for RMs)."""
+    from auth import get_role
+
+    return toolkits_for(get_role(user_id))
 
 
 @lru_cache(maxsize=1)
@@ -43,11 +61,12 @@ def toolkit_status(user_id: str) -> list[dict]:
     """[{slug, name, logo, connected, optional}] for every required and optional toolkit, in that order."""
     from auth import verified_accounts
 
-    details = get_session(user_id).toolkits(toolkits=ALL_TOOLKITS)
+    mine = user_toolkits(user_id)
+    details = get_session(user_id).toolkits(toolkits=mine)
     by_slug = {t.slug.lower(): t for t in details.items}
     pinned = verified_accounts(user_id)
     out = []
-    for slug in ALL_TOOLKITS:
+    for slug in mine:
         t = by_slug.get(slug.lower())
         if slug in pinned:  # confirmed through the web sign-in: only that exact connection counts
             try:
@@ -61,7 +80,7 @@ def toolkit_status(user_id: str) -> list[dict]:
             "name": getattr(t, "name", None) or slug.title(),
             "logo": getattr(t, "logo", None),
             "connected": connected,
-            "optional": slug in OPTIONAL_TOOLKITS,
+            "optional": slug not in TOOLKITS,
         })
     return out
 
@@ -128,7 +147,7 @@ def get_session(user_id: str):
     (e.g. their email or DB id); Composio stores their Google tokens under it."""
     return client().create(
         user_id=user_id,
-        toolkits=ALL_TOOLKITS,
+        toolkits=user_toolkits(user_id),
         manage_connections=False,   # sign-in happens via connect.py / your API, not the LLM
         sandbox={"enable": False},  # no remote code-execution / bash tools
     )
@@ -139,12 +158,13 @@ def agent_session(user_id: str):
     connection someone else started under this id is never used."""
     from auth import verified_accounts
 
-    pinned = {k: v for k, v in verified_accounts(user_id).items() if k in ALL_TOOLKITS}
+    mine = user_toolkits(user_id)
+    pinned = {k: v for k, v in verified_accounts(user_id).items() if k in mine}  # e.g. not Calendar for non-RMs
     if not pinned:  # signed up with connect.py: nothing to pin
         return get_session(user_id)
     return client().create(
         user_id=user_id,
-        toolkits=ALL_TOOLKITS,
+        toolkits=mine,
         manage_connections=False,
         sandbox={"enable": False},
         connected_accounts=pinned,

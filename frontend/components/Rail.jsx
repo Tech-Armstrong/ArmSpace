@@ -1,13 +1,15 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { ManagerPicker, managerReady } from "./SignIn";
+import { api } from "@/lib/api";
 import { clockTime, formatDate, fromIso, isoDate } from "@/lib/utils";
 
 const HR_ROLE = "Human Resources";
 const RM_ROLE = "Relationship Manager"; // only RMs get the Client Tracker
+const TECH_ROLE = "Tech & Automation"; // only they get Claude Code sessions in the EOD
 const short = (iso) => formatDate(fromIso(iso), { day: "numeric", month: "short" });
 
 /**
@@ -18,7 +20,7 @@ const short = (iso) => formatDate(fromIso(iso), { day: "numeric", month: "short"
  */
 export default function Rail({
   userId, role, activeDay, busy, leaveDays, holidays, onNewChat, onEod, onToggleLeave, onUploadHolidays,
-  manager, eod, onSetManager, onSwitchUser, apps = [], onConnectApp, mode = "eod", onMode, onMeetings,
+  manager, eod, onSetManager, onSwitchUser, apps = [], onConnectApp, mode = "eod", onMode, onTeam = false, onMeetings,
   upcomingMeetings, onRefreshUpcoming, onPrepMeeting, clientFolders,
 }) {
   const [other, setOther] = useState("");
@@ -44,13 +46,16 @@ export default function Rail({
     [holidays, today],
   );
 
+  const tabs = [["meetings", "Meetings", "calendar"], ["eod", "EOD", "mail"],
+    ...(role === RM_ROLE ? [["tracker", "Tracker", "grid"]] : []),
+    ...(onTeam ? [["workbench", "Workbench", "flow"]] : [])];
+
   return (
     <nav className="rail" aria-label="Days">
       <div className="rail-top">
         <Brand size="sm" />
-        <div className={`mode-switch${role === RM_ROLE ? " has-3" : ""}`} role="tablist" aria-label="Workspace">
-          {[["meetings", "Meetings", "calendar"], ["eod", "EOD", "mail"],
-            ...(role === RM_ROLE ? [["tracker", "Tracker", "grid"]] : [])].map(([key, label, icon]) => (
+        <div className={`mode-switch${tabs.length === 4 ? " is-4" : tabs.length === 3 ? " has-3" : ""}`} role="tablist" aria-label="Workspace">
+          {tabs.map(([key, label, icon]) => (
             <button
               key={key}
               type="button"
@@ -65,7 +70,7 @@ export default function Rail({
             </button>
           ))}
         </div>
-        {mode !== "tracker" && (
+        {mode !== "tracker" && mode !== "workbench" && (
           <button className="rail-new" type="button" onClick={onNewChat} disabled={busy}>
             <Icon name="plus" />
             New conversation
@@ -73,7 +78,18 @@ export default function Rail({
         )}
       </div>
 
-      {mode === "tracker" ? (
+      {mode === "workbench" ? (
+        <div className="rail-section">
+          <div className="rail-label">Workbench</div>
+          <p className="rail-note">
+            Every project the team works on in Claude Code, with its <strong>start date</strong> and status. On the{" "}
+            <strong>Map</strong>, click a project for its description and team, then a person for their agenda,{" "}
+            deliverables and anything overdue. On the <strong>Board</strong>, drag projects between columns.
+          </p>
+          <ClaudeCode />
+          <SharedProfiles />
+        </div>
+      ) : mode === "tracker" ? (
         <div className="rail-section">
           <div className="rail-label">Client Tracker</div>
           <p className="rail-note">
@@ -152,6 +168,9 @@ export default function Rail({
           {otherIsLeave && !otherHoliday && <span className="other-note">On leave {short(other)}: skipped</span>}
         </div>
 
+        {role === TECH_ROLE && <ClaudeCode />}
+        {role === TECH_ROLE && <WorkReport />}
+        {role === TECH_ROLE && <SharedProfiles />}
         <Holidays upcoming={upcoming} isHR={role === HR_ROLE} onUpload={onUploadHolidays} />
         <EodRecipients manager={manager} eod={eod} onSave={onSetManager} />
         <ConnectedApps apps={apps} onConnect={onConnectApp} />
@@ -171,8 +190,9 @@ export default function Rail({
   );
 }
 
-const SOURCE_LABELS = { invite: "Invite", email: "Email", granola: "Granola" };
+const SOURCE_LABELS = { calendar: "Calendar", invite: "Invite", email: "Email", granola: "Granola" };
 const SOURCE_HINTS = {
+  calendar: "From your Google Calendar",
   invite: "From a calendar invite in Gmail",
   email: "Arranged in an email (no calendar invite)",
   granola: "From Granola",
@@ -201,6 +221,7 @@ function UpcomingMeetings({ upcoming, busy, onRefresh, onPick }) {
   }, [meetings]);
 
   const problems = [
+    sources.calendar?.startsWith("error") && "Couldn’t read Google Calendar.",
     sources.invite?.startsWith("error") && "Couldn’t read calendar invites in Gmail.",
     sources.email?.startsWith("error") && "Couldn’t read meeting emails.",
     sources.granola?.startsWith("error") && "Couldn’t reach Granola.",
@@ -502,6 +523,294 @@ function Holidays({ upcoming, isHR, onUpload }) {
           {status.text && <p className={`holiday-status${status.ok ? "" : " is-error"}`} role="status">{status.text}</p>}
         </div>
       )}
+    </section>
+  );
+}
+
+/**
+ * Tech & Automation: connect Claude Code so the day's coding sessions go into the EOD. Connect makes a personal
+ * upload key and shows a one-line command to run once on the computer they use Claude Code on (it installs
+ * backend/armspace_claude_sync.py, which saves the key to ~/.armspace/credentials.json and syncs after each session).
+ */
+function ClaudeCode() {
+  const [info, setInfo] = useState(null);
+  const [setup, setSetup] = useState(null); // { token, commands } right after Connect (the key is shown once)
+  const [os, setOs] = useState(() => (typeof navigator !== "undefined" && /Win/i.test(navigator.platform) ? "windows" : "unix"));
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setInfo(await api.claudeCode());
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function run(call) {
+    setBusy(true);
+    setError("");
+    try {
+      await call();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const connect = () => run(async () => { setSetup(await api.claudeCodeConnect()); setCopied(false); });
+  const disconnect = () => run(async () => {
+    if (!window.confirm("Disconnect Claude Code on every computer? Sessions already uploaded stay.")) return;
+    setInfo(await api.claudeCodeDisconnect());
+    setSetup(null);
+  });
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(setup.commands[os]);
+      setCopied(true);
+    } catch {
+      setError("Couldn't copy: select the command and copy it yourself.");
+    }
+  }
+
+  const last = info?.last_upload_at ? clockTime(new Date(info.last_upload_at)) : null;
+  return (
+    <section className="apps claude-code" aria-label="Claude Code">
+      <div className="rail-label">Claude Code</div>
+      {!info && !error && <p className="holiday-empty">Checking…</p>}
+      {info && !setup && (
+        info.connected ? (
+          <div className="claude-state">
+            <span className="apps-ok"><Icon name="check" /><span>Connected</span></span>
+            <p className="holiday-help">
+              {info.sessions_today ? `${info.sessions_today} session${info.sessions_today === 1 ? "" : "s"} today` : "No sessions today yet"}
+              {last ? ` · last sync ${last}` : ""}. Your EOD includes them.
+            </p>
+            <div className="other-actions">
+              <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={load}>
+                <Icon name="refresh" /><span>Refresh</span>
+              </button>
+              <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={connect}>Add a computer</button>
+              <button type="button" className="link" disabled={busy} onClick={disconnect}>Disconnect</button>
+            </div>
+          </div>
+        ) : (
+          <div className="claude-state">
+            {info.waiting ? (
+              <p className="holiday-status is-error">
+                Not connected yet: the command hasn’t reached ArmSpace from your computer. Get a new command and run it
+                in PowerShell (Windows) or Terminal; it stops with the reason if something goes wrong.
+              </p>
+            ) : (
+              <p className="holiday-help">Add the coding work you do with Claude Code to your EOD automatically.</p>
+            )}
+            <div className="other-actions">
+              <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={connect}>
+                <Icon name="plus" /><span>{busy ? "Preparing…" : info.waiting ? "Get a new command" : "Connect Claude Code"}</span>
+              </button>
+              {info.waiting && (
+                <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={load}>
+                  <Icon name="refresh" /><span>Check again</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )
+      )}
+      {setup && (
+        <div className="claude-state">
+          <p className="holiday-help">
+            Run this once in a terminal on the computer where you use Claude Code (needs Python 3.8+). It contains your
+            personal key and is shown only now.
+          </p>
+          <div className="mode-switch claude-os" role="tablist" aria-label="Your computer">
+            {[["windows", "Windows"], ["unix", "macOS / Linux"]].map(([k, label]) => (
+              <button key={k} type="button" role="tab" aria-selected={os === k}
+                className={`mode-tab${os === k ? " is-active" : ""}`} onClick={() => { setOs(k); setCopied(false); }}>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <pre className="claude-cmd">{setup.commands[os]}</pre>
+          <div className="other-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={copy}>
+              <Icon name={copied ? "check" : "copy"} /><span>{copied ? "Copied" : "Copy command"}</span>
+            </button>
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setSetup(null); load(); }}>Done</button>
+          </div>
+        </div>
+      )}
+      {error && <p className="holiday-status is-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+/**
+ * The user's Daily Work Report: their own copy of the company template (WORK_REPORT_TEMPLATE on the server), with
+ * the day's rows added (one per heading) and attached to every EOD they send (backend/work_report.py). Nothing to
+ * upload; Download gets the latest version.
+ */
+function WorkReport() {
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(null); // { kind: "replace", file } | { kind: "reset" }: waiting for OK
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    api.workReport().then(setInfo).catch((e) => setError(e.message));
+  }, []);
+
+  const own = info?.loaded && !info.new; // their own workbook (uploaded, or kept from their sent EODs)
+  const hasRows = own && info.rows > 0;
+
+  async function run(call, message) {
+    setBusy(true);
+    setError("");
+    setDone("");
+    setAsk(null);
+    try {
+      setInfo(await call());
+      setDone(message);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const upload = (file) => run(() => api.uploadWorkReport(file), `Using ${file.name}. Your EODs add their rows to it.`);
+
+  function pick(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow picking the same file again
+    if (!file) return;
+    if (hasRows) setAsk({ kind: "replace", file }); // don't lose their rows without asking
+    else upload(file);
+  }
+
+  return (
+    <section className="apps" aria-label="Daily work report">
+      <div className="rail-label">Daily work report</div>
+      <div className="claude-state">
+        {info?.loaded && !info.error && (
+          <p className="holiday-help">
+            {info.new
+              ? "Filled in and attached to every EOD you send, one row per heading. Starts from the company template, or upload your own."
+              : <>
+                  <strong className="wr-file" title={info.filename}>{info.filename}</strong>
+                  {" · "}{info.rows} row{info.rows === 1 ? "" : "s"}{info.last_date ? `, last day ${short(info.last_date)}` : ""}.
+                  {" "}Each EOD you send adds that day's rows to it and attaches it.
+                </>}
+          </p>
+        )}
+
+        {ask ? (
+          <div className="wr-ask" role="alertdialog" aria-label="Confirm">
+            <p>
+              {ask.kind === "replace"
+                ? <>Replace your workbook ({info.rows} row{info.rows === 1 ? "" : "s"}) with <strong>{ask.file.name}</strong>? Download yours first to keep a copy.</>
+                : <>Go back to the company template? Your workbook ({info.rows} row{info.rows === 1 ? "" : "s"}) is dropped; download it first to keep a copy.</>}
+            </p>
+            <span>
+              <button type="button" className="btn btn-quiet btn-sm" onClick={() => setAsk(null)}>Cancel</button>
+              <button type="button" className="btn btn-primary btn-sm" autoFocus
+                onClick={() => (ask.kind === "replace"
+                  ? upload(ask.file)
+                  : run(api.resetWorkReport, "Back to the company template."))}>
+                {ask.kind === "replace" ? "Replace" : "Use template"}
+              </button>
+            </span>
+          </div>
+        ) : (
+          <div className="wr-actions">
+            <input ref={fileRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onChange={pick} />
+            <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+              <Icon name="plus" />
+              <span>{busy ? "Reading…" : own ? "Upload a different Excel" : "Upload your Excel"}</span>
+            </button>
+            {info?.loaded && !info.error && (info.rows > 0 || own) && (
+              <a className="link" href="/api/work-report/download">Download</a>
+            )}
+            {own && (
+              <button type="button" className="link" disabled={busy}
+                onClick={() => (hasRows ? setAsk({ kind: "reset" }) : run(api.resetWorkReport, "Back to the company template."))}>
+                Use company template
+              </button>
+            )}
+          </div>
+        )}
+        {done && !error && <p className="holiday-status" role="status">{done}</p>}
+        {(error || info?.error) && <p className="holiday-status is-error" role="status">{error || info.error}</p>}
+      </div>
+    </section>
+  );
+}
+
+/** On a shared team login (e.g. techops@…): everyone's profile, to delete one made by mistake. Hidden otherwise. */
+function SharedProfiles() {
+  const [info, setInfo] = useState(null);
+  const [confirm, setConfirm] = useState(null); // profile id waiting for "Delete?"
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api.profiles().then(setInfo).catch(() => setInfo(null));
+  }, []);
+
+  if (!info?.login) return null;
+
+  async function remove(id) {
+    setBusy(true);
+    setError("");
+    try {
+      await api.deleteProfile(id);
+      setInfo((i) => ({ ...i, profiles: i.profiles.filter((p) => p.id !== id) }));
+      setConfirm(null);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="apps" aria-label="Profiles on the shared login">
+      <div className="rail-label">Profiles on {info.login.split("@")[0]}</div>
+      <ul className="profile-list">
+        {info.profiles.map((p) => (
+          <li key={p.id} className={`profile-row${confirm === p.id ? " is-asking" : ""}`}>
+            <span className="profile-name">
+              <strong>{p.name}</strong>
+              <small title={p.id}>{p.id}</small>
+            </span>
+            {p.you ? (
+              <span className="profile-you">You</span>
+            ) : p.dedicated ? null : confirm !== p.id && (
+              <button type="button" className="icon-btn profile-del" aria-label={`Delete ${p.name}`} title="Delete profile"
+                onClick={() => { setError(""); setConfirm(p.id); }}>
+                <Icon name="trash" />
+              </button>
+            )}
+            {confirm === p.id && (
+              <div className="profile-ask" role="alertdialog" aria-label={`Delete ${p.name}?`}>
+                <p>Delete <strong>{p.name}</strong>? Their EODs, chats, Claude Code work and Work Report go too.</p>
+                <span>
+                  <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
+                  <button type="button" className="btn btn-danger btn-sm" disabled={busy} autoFocus onClick={() => remove(p.id)}>
+                    {busy ? "Deleting…" : "Delete"}
+                  </button>
+                </span>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {error && <p className="holiday-status is-error" role="status">{error}</p>}
     </section>
   );
 }

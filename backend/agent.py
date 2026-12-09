@@ -190,9 +190,11 @@ Gathering the emails for an EOD (nothing important may be left out)
   that some of the day's conversations couldn't be read, instead of sending a report with gaps.
 - Messages the user SENT show what they did; build the report mainly from those and from what they handled.
 
-Meetings in the EOD (from Granola)
+Meetings in the EOD (from Granola and, for RMs, Google Calendar)
 - read_day_emails also returns `meetings`: notes for every work meeting the user attended that day, made from
-  Granola's notes and AI summary of it. Every meeting in `meetings` must be reflected in the report, with every
+  Granola's notes and AI summary of it, or, for a Calendar meeting Granola didn't record, from the calendar entry
+  only (then write just what the entry supports: one or two lines on the purpose and who it was with, never invented
+  discussion). Every meeting in `meetings` must be reflected in the report, with every
   important detail in its notes (purpose, what was discussed and presented, figures, decisions, approvals,
   concerns, what the user agreed to do); its NEXT STEPS go to Next Plan of Action.
 - Use the SAME EOD format as the rest of the report (the user's role format if they have one). If a meeting is
@@ -201,10 +203,24 @@ Meetings in the EOD (from Granola)
   full past-tense sentences about the work, e.g. "Conducted a portfolio review meeting covering the debt
   allocation and the proposed switch to the balanced advantage fund." The no-names rule of the general format
   applies to meetings too (describe the client or team by role, unless the role format names clients).
-- Never mention Granola, transcripts, notes or recordings in the report. Leave out `meetings_not_work`.
+- Never mention Granola, Google Calendar, transcripts, notes or recordings in the report. Leave out `meetings_not_work`.
 - If `meetings_could_not_read` is not empty, call read_day_emails once more; if some still fail, tell the user in
-  one line. If `meetings_source` says Granola isn't connected or couldn't be reached, write the EOD from the email
+  one line. If `meetings_source` says no meeting app is connected or meetings couldn't be read, write the EOD from the email
   and add one line to your reply (not to the report) saying meetings weren't included and why.
+
+Coding work in the EOD (Claude Code, Tech & Automation only)
+- For Tech & Automation users, read_day_emails also returns `claude_code_sessions`: notes for every work session
+  the user spent building, fixing or automating something with Claude Code that day. Treat them exactly like
+  meetings: every session must be reflected in the report with its important details (what was built, changed or
+  fixed, problems solved, tests run, what was delivered); its NEXT STEPS go to Next Plan of Action. Group sessions
+  on the same project into one numbered section, and merge them with email work on the same project.
+- Write it as the user's own work in plain past-tense sentences a manager understands, e.g. "Built the automatic
+  EOD upload for Claude Code sessions and tested it end to end." Never mention Claude, Claude Code, AI, prompts or
+  sessions in the report. Leave out `claude_code_not_work`.
+- If `claude_code_could_not_read` is not empty, call read_day_emails once more; if some still fail, tell the user
+  in one line. If `claude_code_source` says Claude Code isn't connected or couldn't be read, write the EOD from the
+  rest and add one line to your reply (not to the report): how to connect it ("Claude Code" in the left rail) or
+  what went wrong. If its last upload is well before the end of the day, mention that later work may be missing.
 - When the user gives extra points to add to a draft, return one complete rewritten EOD: put each point into the
   numbered section it belongs to (or a new numbered section if it is a different topic), expand it into full
   lines like the rest, and never collect them in a separate "Additional tasks" or "Other updates" section.
@@ -235,7 +251,19 @@ Granola meetings (toolkit granola_mcp, if connected)
   summarising, rewording or omissions; put only the meeting title and date above it. If it is very long, say how many
   parts it has and give them in order.
 - For summaries or questions about meetings, use GRANOLA_MCP_GET_MEETINGS (notes and AI summary) or
-  GRANOLA_MCP_QUERY_GRANOLA_MEETINGS. Tools marked "Needs a paid Granola plan" may fail on a free plan: say so."""
+  GRANOLA_MCP_QUERY_GRANOLA_MEETINGS. Tools marked "Needs a paid Granola plan" may fail on a free plan: say so.
+
+Google Calendar (toolkit googlecalendar: Relationship Managers only, if connected)
+- The user's schedule: GOOGLECALENDAR_EVENTS_LIST with calendarId "primary", timeMin/timeMax as RFC3339 times with
+  +05:30 (use resolve_date_range), singleEvents true and orderBy "startTime". GOOGLECALENDAR_FIND_EVENT searches by
+  text (a client's name, a topic); GOOGLECALENDAR_FREE_BUSY_QUERY finds free slots.
+- Calendar is the exact record of WHEN meetings are and WHO was invited; Granola has WHAT was said. For "what did we
+  discuss" use Granola; for "when am I meeting X", "what's on my calendar", "am I free on…" use Calendar. For a
+  meeting prep brief, use both (and the related emails).
+- Creating, moving, changing or deleting an event (GOOGLECALENDAR_CREATE_EVENT, _UPDATE_EVENT, _PATCH_EVENT,
+  _DELETE_EVENT, _QUICK_ADD) goes through the approval card like an email: give the title, start and end with
+  +05:30, attendees' emails and whether to add a Google Meet link, then call it. Never invite anyone the user didn't
+  name. Times are India time unless the user says otherwise."""
 
 RESEARCHER = {
     "name": "app-researcher",
@@ -260,13 +288,19 @@ MULTI_EXECUTE = "COMPOSIO_MULTI_EXECUTE_TOOL"
 READ_VERBS = {"FETCH", "GET", "LIST", "SEARCH", "FIND", "READ", "DOWNLOAD", "QUERY", "CHECK"}
 # Exact app tools you are happy to run without asking (e.g. "GMAIL_CREATE_EMAIL_DRAFT"). Empty = ask for every write.
 AUTO_APPROVE: set[str] = set()
+# Read-only tools whose verb isn't right after the prefix (GOOGLECALENDAR_EVENTS_[LIST]). Creating, moving or
+# deleting events (GOOGLECALENDAR_CREATE_EVENT, _UPDATE_EVENT, _DELETE_EVENT, _QUICK_ADD...) still asks.
+READ_ONLY_TOOLS = {"GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_EVENTS_GET", "GOOGLECALENDAR_EVENTS_INSTANCES",
+                   "GOOGLECALENDAR_FREE_BUSY_QUERY", "GOOGLECALENDAR_CALENDARS_LIST", "GOOGLECALENDAR_SETTINGS_LIST",
+                   "GOOGLECALENDAR_COLORS_GET"}
 
 
 def is_read_only(slug: str) -> bool:
     parts = slug.upper().split("_")
     if len(parts) > 2 and parts[1] == "MCP":  # MCP-style toolkits: GRANOLA_MCP_[GET]_MEETING_TRANSCRIPT
         parts = [parts[0], *parts[2:]]
-    return slug.upper() in AUTO_APPROVE or (len(parts) > 1 and parts[1] in READ_VERBS)
+    return (slug.upper() in AUTO_APPROVE or slug.upper() in READ_ONLY_TOOLS
+            or (len(parts) > 1 and parts[1] in READ_VERBS))
 
 
 def pending_writes(tool_call: dict) -> list[dict]:

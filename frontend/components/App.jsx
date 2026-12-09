@@ -4,14 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { buildUpdateRequest } from "./AddMore";
 import Confirm from "./Confirm";
 import Home from "./Home";
+import Dashboard from "./Dashboard";
+import Workbench from "./Workbench";
 import Icon from "./Icon";
 import { Ask, MeetingsWelcome, Notice, Reply, Welcome, Working } from "./Messages";
 import NotesPanel from "./NotesPanel";
 import Rail from "./Rail";
-import SignIn, { EMPTY_MANAGER, ROLES } from "./SignIn";
+import SignIn, { CEO_ROLE, EMPTY_MANAGER, ROLES } from "./SignIn";
 import { api } from "@/lib/api";
 import { autoGrow, clockTime, formatDate, fromIso, isoDate, storage, toPlain, uid } from "@/lib/utils";
 
+const PAGE_MODES = new Set(["tracker", "workbench"]); // workspaces that are pages, not conversations
 const DEFAULT_SUB = "India time · dates without a year mean this year";
 const MEETINGS_SUB = "Your Granola meetings · India time";
 const EMPTY_NOTES = { title: "", summary: "", todos: [], extra: "" };
@@ -36,7 +39,14 @@ export default function App() {
   const [signinStep, setSigninStep] = useState("loading"); // loading | email | verify | connect | role
   const [steps, setSteps] = useState([]);
   const [role, setRole] = useState(() => storage.get("role") || "");
+  const [onTeam, setOnTeam] = useState(false); // on the Tech & Automation team (Workbench), whatever the role
   const [roles, setRoles] = useState(ROLES);
+  const [sharedLogins, setSharedLogins] = useState([]); // the team's shared logins (e.g. techops@…): name instead of role
+  const [dashPreview, setDashPreview] = useState(false); // DASHBOARD_PREVIEW: the team can look at the CEO dashboard
+  const [previewing, setPreviewing] = useState(false);
+  const [leaders, setLeaders] = useState([]); // the CEO's address(es): no role question, the dashboard instead
+  const [sharedPeople, setSharedPeople] = useState([]); // teammates with their own address on the team login
+  const [person, setPerson] = useState(() => storage.get("person") || ""); // their name on a shared login
   const [manager, setManager] = useState(readStoredManager); // { has_manager, manager_email }; Cc on EOD reports
   const [apps, setApps] = useState([]); // connected apps: [{ slug, name, connected, optional }]
   const [eod, setEod] = useState({ to: [], cc: [] }); // fixed EOD recipients (from the server); manager is added to To
@@ -84,11 +94,16 @@ export default function App() {
 
   // ---------- sign in ----------
   /** Ask the server where this email stands and move to the matching step. Returns true when the app is ready. */
-  const signIn = useCallback(async (email, { keepError = false, role: chosen, manager: mgr } = {}) => {
+  const signIn = useCallback(async (email, { keepError = false, role: chosen, manager: mgr, person: who } = {}) => {
     setSigningIn(true);
     if (!keepError) setSigninError("");
     try {
-      const res = await api.startSession(email, chosen, mgr);
+      const res = await api.startSession(email, chosen, mgr, who || storage.get("person") || "");
+      if (res.status === "choose_name") { // the shared login without a name: ask for it on the first screen
+        setUserId(res.user_id);
+        setSigninStep("email");
+        return false;
+      }
       setUserId(res.user_id);
       storage.set("userId", res.user_id);
       if (res.eod_to) setEod({ to: res.eod_to, cc: res.eod_cc || [] });
@@ -97,6 +112,7 @@ export default function App() {
         setSessionId(res.session_id);
         if (res.apps) setApps(res.apps);
         if (res.role) setRole(res.role);
+        setOnTeam(Boolean(res.workbench));
         setManager({ has_manager: res.has_manager, manager_email: res.manager_email || "" });
         storage.remove("role"); // saved on the server now
         storage.remove("manager");
@@ -157,12 +173,13 @@ export default function App() {
     if (params.toString()) window.history.replaceState(window.history.state, "", window.location.pathname);
     const back = storage.get("returnMode"); // coming back from connecting an app (e.g. Granola)
     storage.remove("returnMode");
-    if (back === "meetings" || back === "eod" || back === "tracker") setPendingMode(back);
+    if (["meetings", "eod", "tracker", "workbench"].includes(back)) setPendingMode(back);
     const typed = storage.get("userId") || "";
+    const sharedMailboxOf = (e) => (e.split("@")[0].includes("+") ? e.replace(/\+[^@]*@/, "@") : e); // techops+name@ -> techops@
     if (err) {
       setSigninError(
         {
-          mismatch: `You signed in to Google as ${params.get("got") || "a different account"}, which doesn’t match ${typed || "the email you entered"}. Sign in with the Google account for that address.`,
+          mismatch: `You signed in to Google as ${params.get("got") || "a different account"}, which doesn’t match ${(typed && sharedMailboxOf(typed)) || typed || "the email you entered"}. Sign in with the Google account for that address.`,
           expired: "That sign-in link expired. Please try again.",
           not_connected: "Google sign-in wasn’t completed. Please try again.",
           failed: "Something went wrong while signing you in. Please try again.",
@@ -175,7 +192,12 @@ export default function App() {
         const info = await api.me();
         me = info.user_id;
         if (info.roles?.length) setRoles(info.roles);
+        if (info.shared_logins) setSharedLogins(info.shared_logins);
+        if (info.shared_people) setSharedPeople(info.shared_people);
+        if (info.leaders) setLeaders(info.leaders);
+        setDashPreview(Boolean(info.dashboard_preview));
         if (info.role) setRole(info.role);
+        setOnTeam(Boolean(info.workbench));
         if (info.eod_to) setEod({ to: info.eod_to, cc: info.eod_cc || [] });
       } catch { /* server down: show the email step */ }
       const email = me || typed;
@@ -190,6 +212,7 @@ export default function App() {
     storage.remove("userId");
     storage.remove("role");
     storage.remove("manager");
+    storage.remove("person");
     storage.remove("returnMode");
     window.location.assign("/");
   }
@@ -225,12 +248,13 @@ export default function App() {
   function openMode(next) {
     if (busyRef.current || next === modeRef.current) return;
     if (next === "tracker" && !isRM) return; // the Client Tracker is for Relationship Managers only
+    if (next === "workbench" && !isTech) return; // the Workbench is for Tech & Automation only
     const prev = modeRef.current;
-    const chat = next !== "tracker"; // the tracker is its own page: no conversation, no session
+    const chat = !PAGE_MODES.has(next); // tracker and workbench are their own pages: no conversation, no session
     if (!prev) {
       // the session made at sign-in goes to the first chat workspace opened
       sessions.current[chat ? next : "eod"] = Promise.resolve(sessionRef.current);
-    } else if (prev !== "tracker") {
+    } else if (!PAGE_MODES.has(prev)) {
       views.current[prev] = { items, topic, activeDay };
     }
     if (chat) {
@@ -240,7 +264,7 @@ export default function App() {
       setActiveDay(view?.activeDay || null);
       if (!sessions.current[next]) startSession(next);
     } else {
-      setTrackerOpened(true);
+      if (next === "tracker") setTrackerOpened(true);
       setNotesOpen(false); // notes belong to the chat workspaces
     }
     modeRef.current = next;
@@ -305,6 +329,7 @@ export default function App() {
 
   // ---------- client folders (Relationship Managers, Meetings rail) ----------
   const isRM = role === "Relationship Manager";
+  const isTech = role === "Tech & Automation" || onTeam; // Workbench and Claude Code
   const [clientData, setClientData] = useState({ loading: false, data: null, error: "" });
 
   const loadClients = useCallback(async (refresh = false) => {
@@ -546,12 +571,17 @@ export default function App() {
           roles={roles}
           manager={manager}
           eod={eod}
-          onEmail={(email, chosen, mgr) => {
+          sharedLogins={sharedLogins}
+          sharedPeople={sharedPeople}
+          leaders={leaders}
+          person={person}
+          onEmail={(email, chosen, mgr, who) => {
             setRole(chosen);
             setManager(mgr);
             storage.set("role", chosen); // survives the trip to Google and back
             storage.set("manager", JSON.stringify(mgr));
-            signIn(email, { role: chosen, manager: mgr });
+            if (who) { setPerson(who); storage.set("person", who); } else { setPerson(""); storage.remove("person"); }
+            signIn(email, { role: chosen, manager: mgr, person: who });
           }}
           onManager={(mgr) => {
             setManager(mgr);
@@ -572,11 +602,31 @@ export default function App() {
   const granola = apps.find((a) => a.slug.includes("granola"));
   const meetings = mode === "meetings";
   const tracker = mode === "tracker";
+  const workbench = mode === "workbench";
+
+  if (role === CEO_ROLE) { // the CEO: their dashboard of the team's updates, nothing else
+    return (
+      <>
+        <Dashboard userId={userId} onSwitchUser={switchUser} />
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </>
+    );
+  }
+
+  if (previewing && dashPreview) { // the team checking the CEO's dashboard: same page, greeted as the CEO
+    return (
+      <>
+        <Dashboard userId={leaders[0] || userId} preview onBack={() => setPreviewing(false)} />
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </>
+    );
+  }
 
   if (!mode) {
     return (
       <>
-        <Home userId={userId} granola={granola} showTracker={isRM} onPick={openMode} onSwitchUser={switchUser} />
+        <Home userId={userId} granola={granola} showTracker={isRM} showWorkbench={isTech} onPick={openMode} onSwitchUser={switchUser}
+          onPreviewDashboard={dashPreview ? () => setPreviewing(true) : null} />
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </>
     );
@@ -592,6 +642,7 @@ export default function App() {
         <Rail
           userId={userId}
           role={role}
+          onTeam={isTech}
           activeDay={activeDay}
           leaveDays={leaveDays}
           onToggleLeave={toggleLeave}
@@ -621,7 +672,7 @@ export default function App() {
         />
         <div className="scrim" onClick={() => setRailOpen(false)} />
 
-        <main className="stage" hidden={tracker}>
+        <main className="stage" hidden={tracker || workbench}>
           <header className="stage-head">
             <button className="icon-btn only-narrow" type="button" aria-label="Open days" onClick={() => setRailOpen(true)}>
               <Icon name="menu" />
@@ -713,6 +764,12 @@ export default function App() {
             </p>
           </form>
         </main>
+
+        {workbench && (
+          <main className="stage stage-workbench" aria-label="Workbench">
+            <Workbench onMenu={() => setRailOpen(true)} />
+          </main>
+        )}
 
         {trackerOpened && (
           <main className="stage stage-tracker" hidden={!tracker} aria-label="Client Tracker">

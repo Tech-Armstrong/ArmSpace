@@ -294,34 +294,77 @@ def _meeting_detail(user_id: str, m: dict) -> str:
     return m.get("text") or ""
 
 
+def _calendar_detail(m: dict) -> str:
+    """A Google Calendar event with no Granola notes: what the calendar entry itself says."""
+    lines = ["(Only the calendar entry is available: there are no meeting notes.)"]
+    if m.get("organizer"):
+        lines.append(f"Organizer: {m['organizer']}")
+    if m.get("people"):
+        lines.append("Attendees: " + ", ".join(m["people"]))
+    if m.get("location"):
+        lines.append(f"Location: {m['location']}")
+    if m.get("description"):
+        lines.append(f"Description:\n{m['description']}")
+    return "\n".join(lines)
+
+
+CALENDAR_ONLY_RULE = """
+
+This meeting has only its calendar entry (no notes). A meeting with other people (clients, prospects, colleagues,
+partners) that the user didn't decline counts as WORK: the user attended it. Write NOTES only from what the entry
+says (purpose from the title and description, who it was with); never invent what was discussed or decided. If the
+entry says nothing more than the title, one or two lines are enough. NEXT STEPS: only if the entry states them."""
+
+
 def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str, role_notes: str) -> dict:
-    """The user's Granola meetings between lo and hi, each turned into EOD notes like an email conversation."""
+    """The user's meetings between lo and hi, each turned into EOD notes like an email conversation: Granola's
+    meetings (notes and AI summary), plus, for users with Google Calendar (RMs), the calendar's meetings with other
+    people that Granola didn't record and that have already ended."""
     from datetime import timedelta
 
-    from upcoming import granola_list
+    from upcoming import _now, _same, calendar_list, granola_list, has_calendar
 
     if lo.tzinfo is None:
         lo, hi = lo.replace(tzinfo=TZ), hi.replace(tzinfo=TZ)
+    sources, problems = [], []
     try:
         listed = granola_list(user_id, {
             "time_range": "custom", "from_date": lo.date().isoformat(),
             "to_date": (hi - timedelta(seconds=1)).date().isoformat(), "limit": 50, "max_participants": 10,
             "intent": "Write the user's EOD report from the day's meetings"})
+        if listed is not None:
+            sources.append("Granola")
     except Exception as e:  # noqa: BLE001 - the email part of the EOD still works
-        return {"status": f"error: {e}"[:200], "meetings": [], "not_work": [], "failed": []}
-    if listed is None:
-        return {"status": "not_connected", "meetings": [], "not_work": [], "failed": []}
-    day_meetings = [m for m in listed if lo <= m["start"] < hi]
+        listed, problems = None, [f"Granola: {e}"[:200]]
+    day_meetings = [m for m in listed or [] if lo <= m["start"] < hi]
+
+    if has_calendar(user_id):
+        try:
+            cal = calendar_list(user_id, lo, hi)
+            if cal is not None:
+                sources.append("Google Calendar")
+            now = _now()
+            for c in cal or []:
+                finished = (c.get("end") or c["start"] + timedelta(hours=1)) <= now
+                if (lo <= c["start"] < hi and not c["all_day"] and c["people"] and finished
+                        and not any(_same(m, c) for m in day_meetings)):
+                    day_meetings.append({**c, "calendar_only": True})
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"Google Calendar: {e}"[:200])
+    if not sources:
+        status = f"error: {'; '.join(problems)}" if problems else "not_connected"
+        return {"status": status, "sources": [], "meetings": [], "not_work": [], "failed": []}
 
     def one(m: dict) -> dict:
         when = m["start"].strftime("%H:%M") + (f"-{m['end'].strftime('%H:%M')}" if m.get("end") else "")
         last_err = None
         for _ in range(2):
             try:
-                detail = _meeting_detail(user_id, m)
+                detail = _calendar_detail(m) if m.get("calendar_only") else _meeting_detail(user_id, m)
                 if not detail.strip():
                     return {"title": m["title"], "time": when, "notes": "CLASS: NOT WORK - no notes in Granola"}
-                prompt = MEETING_NOTES_PROMPT.format(user=user_id, day=label) + role_notes
+                prompt = (MEETING_NOTES_PROMPT.format(user=user_id, day=label)
+                          + (CALENDAR_ONLY_RULE if m.get("calendar_only") else "") + role_notes)
                 text = f"Meeting: {m['title']}\nTime: {when} (IST)\n\n{detail}"
                 return {"title": m["title"], "time": when,
                         "notes": llm.invoke([SystemMessage(prompt), HumanMessage(text)]).text.strip()}
@@ -330,7 +373,7 @@ def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str,
         return {"title": m["title"], "time": when, "error": str(last_err)}
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        results = list(pool.map(one, day_meetings))
+        results = list(pool.map(one, sorted(day_meetings, key=lambda m: m["start"])))
     work, not_work, failed = [], [], []
     for r in results:
         if "error" in r:
@@ -340,7 +383,8 @@ def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str,
         else:
             r["notes"] = re.sub(r"^\s*CLASS:\s*WORK\s*\n?", "", r["notes"], flags=re.I).strip()
             work.append({"title": r["title"], "time": r["time"], "notes": r["notes"]})
-    return {"status": "ok", "meetings": work, "not_work": not_work, "failed": failed}
+    return {"status": "ok", "sources": sources, "problems": problems, "meetings": work, "not_work": not_work,
+            "failed": failed}
 
 
 # ---------- the whole day ----------
@@ -353,8 +397,12 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
     from auth import get_role
     from role_formats import notes_instructions
 
-    extra = notes_instructions(get_role(user_id))  # e.g. Back Office: client, transaction, folio, amount, status
+    role = get_role(user_id)
+    extra = notes_instructions(role)  # e.g. Back Office: client, transaction, folio, amount, status
     role_notes = f"\n\n{extra}" if extra else ""
+    import claude_code
+
+    with_claude = role == claude_code.ROLE  # Tech & Automation: their Claude Code sessions are part of the day
 
     # Gmail's own Promotions and Social tabs are never work: skip them before anything is read.
     received = _search(run, f"{rng['gmail_query']} -in:sent -in:chats -in:drafts -category:promotions -category:social")
@@ -377,11 +425,17 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
                 last_err = e
         return {"thread_id": tid, "error": str(last_err)}
 
-    with ThreadPoolExecutor(max_workers=1) as side:  # the day's Granola meetings, read while the email is read
+    with ThreadPoolExecutor(max_workers=2) as side:  # meetings (and Claude Code), read while the email is read
         meetings_job = side.submit(read_day_meetings, user_id, llm, lo, hi, rng["label"], role_notes)
+        claude_job = side.submit(claude_code.read_day_sessions, user_id, llm, lo, hi, rng["label"], role_notes) \
+            if with_claude else None
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             results = list(pool.map(one, thread_ids))
         meetings = meetings_job.result()
+        try:
+            claude = claude_job.result() if claude_job else None
+        except Exception as e:  # noqa: BLE001 - the email part of the EOD still works
+            claude = {"status": f"error: {e}"[:200], "sessions": [], "not_work": [], "failed": [], "last_upload_at": None}
 
     work, not_work, failed = [], [], []
     for r in results:
@@ -396,13 +450,13 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
             work.append({k: r[k] for k in ("subject", "user_sent", "messages_read", "messages_on_day", "notes")}
                         | ({"older_messages_shortened": r["older_shortened"]} if r["older_shortened"] else {}))
     messages = sum(r.get("messages_read", 0) for r in results)
-    return {
+    out = {
         "period": rng["label"],
         "found": {"received_messages": len(received), "sent_messages": len(sent), "threads": len(thread_ids)},
         "coverage": f"Read {len(thread_ids) - len(failed)} of {len(thread_ids)} conversations in full "
                     f"({messages} messages, including quoted and forwarded parts)."
-                    + (f" Read {len(meetings['meetings']) + len(meetings['not_work'])} meetings from Granola."
-                       if meetings["status"] == "ok" else ""),
+                    + (f" Read {len(meetings['meetings']) + len(meetings['not_work'])} meetings from "
+                       f"{' and '.join(meetings['sources'])}." if meetings["status"] == "ok" else ""),
         "work_threads": work,
         "not_work": not_work,
         "could_not_read": [f["thread_id"] for f in failed],
@@ -410,9 +464,29 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
         "meetings": meetings["meetings"],
         "meetings_not_work": meetings["not_work"],
         "meetings_could_not_read": meetings["failed"],
-        "meetings_source": {"ok": "Granola", "not_connected": "Granola isn't connected: no meetings included"}.get(
-            meetings["status"], f"Granola couldn't be reached ({meetings['status']}): meetings not included"),
+        "meetings_source": (
+            " and ".join(meetings["sources"]) + (f" (couldn't read: {'; '.join(meetings['problems'])})"
+                                                 if meetings.get("problems") else "")
+            if meetings["status"] == "ok" else
+            "No meeting app is connected (Granola or Google Calendar): no meetings included"
+            if meetings["status"] == "not_connected" else
+            f"Meetings couldn't be read ({meetings['status']}): meetings not included"),
     }
+    if claude:  # Tech & Automation only: the day's Claude Code sessions, as notes in the same shape
+        last = claude.get("last_upload_at")
+        out |= {
+            "claude_code_sessions": [{k: s[k] for k in ("title", "project", "time", "notes")} for s in claude["sessions"]],
+            "claude_code_not_work": claude["not_work"],
+            "claude_code_could_not_read": claude["failed"],
+            "claude_code_source": (
+                "Claude Code isn't connected: coding work not included" if claude["status"] == "not_connected" else
+                f"Claude Code sessions couldn't be read ({claude['status']}): coding work not included"
+                if claude["status"] != "ok" else
+                f"Claude Code (last upload {last} UTC)" if last else "Claude Code is connected but nothing was uploaded yet"),
+        }
+        if claude["status"] == "ok":
+            out["coverage"] += f" Read {len(claude['sessions']) + len(claude['not_work'])} Claude Code sessions."
+    return out
 
 
 def day_mail_tools(user_id: str, llm) -> list:
@@ -427,9 +501,14 @@ def day_mail_tools(user_id: str, llm) -> list:
         mail: never put any of them in the report. `could_not_read` lists
         conversations that failed (call again once if it is not empty).
 
-        It also reads the user's Granola meetings that day (Granola's notes and AI summary of each): `meetings` has
+        It also reads the user's meetings that day: Granola's notes and AI summary of each and, for users with
+        Google Calendar, calendar meetings Granola didn't record (from the calendar entry only): `meetings` has
         notes per work meeting in the same TOPIC / NOTES / NEXT STEPS shape, and every one of them must be in the
         report too. `meetings_source` says whether Granola could be read.
+
+        For Tech & Automation users it also reads the day's Claude Code sessions: `claude_code_sessions` has notes
+        per work session in the same shape, and every one of them must be in the report too. `claude_code_source`
+        says whether they could be read.
 
         Args:
             start: The day, e.g. 'today', 'yesterday', '24 nov'.

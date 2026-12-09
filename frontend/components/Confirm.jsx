@@ -13,10 +13,10 @@ const APPS = {
 };
 const LABELS = {
   recipient_email: "To", to: "To", recipient: "To", cc: "Cc", bcc: "Bcc", extra_recipients: "Also to",
-  subject: "Subject", file_name: "File", folder_id: "Folder", title: "Title", saved: "What", rows: "Which", days_included: "Days",
+  subject: "Subject", work_report: "Work report", file_name: "File", folder_id: "Folder", title: "Title", saved: "What", rows: "Which", days_included: "Days",
 };
 const BODY_KEYS = new Set(["body", "message_body", "message", "text", "content", "summary", "notes"]);
-const HIDDEN_KEYS = new Set(["is_html", "user_id", "include_signature", "thread_id", "mime_type"]);
+const HIDDEN_KEYS = new Set(["is_html", "user_id", "include_signature", "thread_id", "mime_type", "work_report_file"]);
 
 function actionTitle(slug) {
   const [app, ...rest] = slug.split("_");
@@ -119,6 +119,28 @@ function formatSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** The Daily Work Report the app fills in and attaches by itself (Tech & Automation): shown like an attached file,
+ * with the rows it adds for the day. */
+function GeneratedReport({ file }) {
+  return (
+    <div className="attach-generated">
+      <div className="attach-file">
+        <Icon name="clip" />
+        <span className="attach-name">{file.name}</span>
+        <span className="attach-size">Daily Work Report · {file.rows.length} row{file.rows.length === 1 ? "" : "s"} for {file.day}</span>
+      </div>
+      <ul className="attach-rows">
+        {file.rows.map((r, i) => (
+          <li key={i}>
+            <span className="attach-row-name">{r.activity}</span>
+            <span className="attach-row-meta">{r.time_taken || "–"} · {r.status || "–"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Files to send with the EOD. They're kept on the server until the email is sent, so they survive "Add points". */
 function Attachments({ locked, onChange }) {
   const [files, setFiles] = useState([]);
@@ -195,6 +217,7 @@ function Item({ approval, decision, onDecide }) {
   const [declining, setDeclining] = useState(false);
   const [adding, setAdding] = useState(false);
   const isEod = approval.actions?.some((a) => a.kind === "eod");
+  const generated = approval.actions?.find((a) => a.kind === "eod")?.arguments?.work_report_file; // Daily Work Report
   const [fileCount, setFileCount] = useState(0);
   const [reason, setReason] = useState("");
   const reasonRef = useRef(null);
@@ -229,6 +252,7 @@ function Item({ approval, decision, onDecide }) {
           <button type="button" className="link" onClick={() => setEdited(null)}>Undo all edits</button>
         </p>
       )}
+      {isEod && generated && <GeneratedReport file={generated} />}
       {isEod && <Attachments locked={Boolean(decision)} onChange={(list) => setFileCount(list.length)} />}
 
       {decision ? (
@@ -237,7 +261,8 @@ function Item({ approval, decision, onDecide }) {
           <span>
             {decision.approve
               ? isEod
-                ? `Approved – sending${fileCount ? ` with ${fileCount} attachment${fileCount > 1 ? "s" : ""}` : ""}`
+                ? `Approved – sending${fileCount + (generated ? 1 : 0)
+                  ? ` with ${fileCount + (generated ? 1 : 0)} attachment${fileCount + (generated ? 1 : 0) > 1 ? "s" : ""}` : ""}`
                 : "Approved"
               : decision.points ? `Sent back to add ${decision.points} point${decision.points > 1 ? "s" : ""}` : "Declined"}
           </span>

@@ -1,0 +1,526 @@
+"""Workbench: the Tech & Automation team's shared project board, built from everyone's Claude Code projects.
+
+Who is on the team: everyone whose role is Tech & Automation, plus the emails in WORKBENCH_TEAM (.env, comma
+separated) for people with another role. Each of them connects their own Claude Code (Workbench or EOD rail ->
+Claude Code -> Connect), and the uploader (armspace_claude_sync.py, version 2+) sends their project list with every
+sync: folder, project name, first and last activity, number of sessions. It sends only names, dates and a short description from the README, nothing
+from inside the sessions. Each person's list is kept in `claude_projects`.
+
+A project is matched across people by its name (the project folder's name; case, spaces and punctuation ignored, see
+_key), because the same repo sits in different folders on different computers. When the names differ more than that,
+someone renames one project to the other's name and merges them: the old name is kept as an alias (`merged_into`). For each project the board shows:
+- start date: the earliest first activity of anyone on the team (India date), unless someone sets it;
+- status: one of STATUSES (the board columns). Until someone sets it: "In progress" if anyone worked on it in the
+  last 14 days, else "On hold";
+- description: from the project's README (sent by the uploader), unless someone writes one;
+- per team member: their agenda (a to-do list) and deliverables (with due dates) on it, kept in the Workbench;
+- members: every team member, with their first and last activity on it.
+Choices made in the Workbench (name, status, start date) are shared by the whole team (`workbench_projects`).
+Projects seen only in uploaded sessions (people on uploader version 1) are shown too.
+
+Backend commands:
+    python backend/workbench.py team
+    python backend/workbench.py show
+"""
+import json
+import os
+import re
+import secrets
+import sys
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+from sqlalchemy import or_, select, update
+
+import db
+from datetime_tools import TZ
+
+ROLE = "Tech & Automation"
+STATUSES = ["Planned", "In progress", "On hold", "Done"]
+ACTIVE_DAYS = 14
+MAX_ITEMS = 200
+
+
+def _when(ts) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def _local_date(utc_naive: datetime | None) -> date | None:
+    return utc_naive.replace(tzinfo=timezone.utc).astimezone(TZ).date() if utc_naive else None
+
+
+def _iso_z(dt: datetime | None) -> str | None:
+    return dt.isoformat() + "Z" if dt else None
+
+
+def _date_str(d: date | None) -> str | None:
+    return d.isoformat() if d else None
+
+
+def _key(name: str) -> str:
+    """How projects are matched: letters and digits only, case ignored, so historical-mf, historical_mf and
+    "Historical MF" are one project."""
+    low = (name or "").strip().lower()
+    return (re.sub(r"[\W_]+", "", low) or low)[:255]
+
+
+def _resolve(key: str, aliases: dict[str, str]) -> str:
+    """Follow renames and merges (key -> merged_into) to the project's key now."""
+    seen = set()
+    while key in aliases and key not in seen:
+        seen.add(key)
+        key = aliases[key]
+    return key
+
+
+_migrated = False
+
+
+def _migrate_keys() -> None:
+    """Once per process: rows saved under the old keys (lower case only) move to the new ones. When two old keys
+    become one, their lists are put together."""
+    global _migrated
+    if _migrated:
+        return
+    w = db.workbench_projects
+    with db.engine().begin() as c:
+        rows = {r.key: r for r in c.execute(select(w)).all()}
+        for old, r in rows.items():
+            new = _key(old)
+            if new == old:
+                continue
+            target = c.execute(select(w).where(w.c.key == new)).first()
+            if target is None:
+                c.execute(update(w).where(w.c.key == old).values(key=new))
+            else:
+                c.execute(update(w).where(w.c.key == new).values(**_combined(target, r)))
+                c.execute(w.delete().where(w.c.key == old))
+        for r in c.execute(select(w.c.key, w.c.merged_into).where(w.c.merged_into.is_not(None))).all():
+            if _key(r.merged_into) != r.merged_into:
+                c.execute(update(w).where(w.c.key == r.key).values(merged_into=_key(r.merged_into)))
+    _migrated = True
+
+
+def _combined(target, source) -> dict:
+    """Values for `target` after `source` is merged into it: everyone's lists put together, and the name, status,
+    start date and description kept from the target where it has them."""
+    values = {}
+    for field in ("agenda", "deliverables"):
+        a, b = _by_member(getattr(target, field, None)), _by_member(getattr(source, field, None))
+        if not b:
+            continue
+        for member, items in b.items():
+            have = {i.get("id") for i in a.get(member, [])}
+            a[member] = a.get(member, []) + [i for i in items if i.get("id") not in have]
+        values[field] = json.dumps(a, ensure_ascii=False)
+    for field in ("status", "start_date", "description"):
+        if getattr(target, field, None) is None and getattr(source, field, None) is not None:
+            values[field] = getattr(source, field)
+    return values
+
+
+# ---------- team ----------
+def _extra_members() -> list[str]:
+    return [e.strip().lower() for e in os.getenv("WORKBENCH_TEAM", "").split(",") if e.strip()]
+
+
+def _name_for(user_id: str, display_name: str | None) -> str:
+    if display_name and display_name.strip():
+        return display_name.strip()
+    first = user_id.split("@")[0].split(".")[0].split("_")[0]
+    return first[:1].upper() + first[1:]
+
+
+def team() -> list[dict]:
+    """[{id, name}] for everyone on the team: the TECH_TEAM_EMAILS people in that order, then the rest by name."""
+    u = db.users
+    extra = _extra_members()
+    with db.engine().connect() as c:
+        rows = c.execute(select(u.c.id, u.c.display_name).where(
+            or_(u.c.role == ROLE, u.c.id.in_(extra)) if extra else u.c.role == ROLE)).all()
+    found = {r.id: _name_for(r.id, r.display_name) for r in rows}
+    for e in extra:  # listed but never signed in yet
+        found.setdefault(e, _name_for(e, None))
+    from auth import team_emails
+    order = {e: i for i, e in enumerate(team_emails())}
+    return sorted(({"id": k, "name": v} for k, v in found.items()),
+                  key=lambda m: (order.get(m["id"].lower(), len(order)), m["name"].lower()))
+
+
+def is_member(user_id: str | None) -> bool:
+    if not user_id:
+        return False
+    if user_id.lower() in _extra_members():
+        return True
+    from auth import get_role
+    return get_role(user_id) == ROLE
+
+
+# ---------- uploads ----------
+def store_projects(user_id: str, projects: list) -> int:
+    """Save one person's project list from their uploader. Returns how many were saved."""
+    t = db.claude_projects
+    now = db.utcnow()
+    saved = 0
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        existing = {r.key: r for r in c.execute(select(t).where(t.c.user_id == user_id)).all()}
+        for p in projects[:500]:
+            if not isinstance(p, dict):
+                continue
+            key = str(p.get("key") or "").strip()[:255]
+            if not key:
+                continue
+            name = str(p.get("name") or key).strip()[:255] or key
+            first = _local_date(_when(p.get("first_at")))
+            last = _when(p.get("last_at"))
+            try:
+                sessions = max(0, int(p.get("sessions") or 0))
+            except (TypeError, ValueError):
+                sessions = 0
+            desc = str(p.get("description") or "").strip()[:600] or None
+            row = existing.get(key)
+            if row is None:
+                c.execute(t.insert().values(user_id=user_id, key=key, name=name, start_date=first or _local_date(last),
+                                            last_active=last, sessions=sessions, description=desc, updated_at=now))
+            else:
+                values = {"name": name, "sessions": sessions, "updated_at": now}
+                if desc:
+                    values["description"] = desc
+                if last and (row.last_active is None or last > row.last_active):
+                    values["last_active"] = last
+                if first and (row.start_date is None or first < row.start_date):
+                    values["start_date"] = first  # the first activity only moves earlier
+                c.execute(update(t).where(t.c.user_id == user_id, t.c.key == key).values(**values))
+            saved += 1
+    return saved
+
+
+# ---------- the board ----------
+def board(viewer: str | None = None) -> dict:
+    """The whole team's projects: {statuses, team, projects: [{key, name, folder, start_date, status, members, ...}]}."""
+    _migrate_keys()
+    members = team()
+    ids = [m["id"] for m in members]
+    p, s, w, tok = db.claude_projects, db.claude_sessions, db.workbench_projects, db.claude_tokens
+    with db.engine().connect() as c:
+        prows = c.execute(select(p).where(p.c.user_id.in_(ids))).all() if ids else []
+        srows = c.execute(select(s.c.user_id, s.c.project, s.c.first_at, s.c.last_at).where(s.c.user_id.in_(ids)).order_by(s.c.last_at.desc())).all() if ids else []
+        rows = c.execute(select(w)).all()
+        connected = {r.user_id for r in c.execute(select(tok.c.user_id).where(
+            tok.c.user_id.in_(ids), tok.c.last_used_at.is_not(None))).all()} if ids else set()
+
+    aliases = {r.key: r.merged_into for r in rows if r.merged_into}  # renamed or merged: other names, same project
+    choices = {r.key: r for r in rows if not r.merged_into}
+
+    def key_of(name):
+        return _resolve(_key(name), aliases)
+
+    # per project (see _key) -> per member -> what we know
+    proj = defaultdict(lambda: {"names": [], "desc": None, "desc_at": None, "members": defaultdict(lambda: {
+        "sessions": 0, "first": None, "last": None, "uploaded": 0})})
+    for r in prows:
+        e = proj[key_of(r.name)]
+        e["names"].append(r.name)
+        if r.description and (e["desc_at"] is None or (r.updated_at and r.updated_at > e["desc_at"])):
+            e["desc"], e["desc_at"] = r.description, r.updated_at
+        m = e["members"][r.user_id]
+        m["sessions"] += r.sessions or 0
+        m["first"] = min(filter(None, [m["first"], r.start_date]), default=None)
+        if r.last_active and (m["last"] is None or r.last_active > m["last"]):
+            m["last"] = r.last_active
+    for r in srows:
+        if not r.project:
+            continue
+        e = proj[key_of(r.project)]
+        e["names"].append(r.project)
+        m = e["members"][r.user_id]
+        m["uploaded"] += 1
+        first = _local_date(r.first_at)
+        m["first"] = min(filter(None, [m["first"], first]), default=None)
+        if r.last_at and (m["last"] is None or r.last_at > m["last"]):
+            m["last"] = r.last_at
+
+    for key in choices:  # projects added by hand in the Workbench (no Claude Code work on them yet)
+        proj[key]
+    now = db.utcnow()
+    out = []
+    for key, e in proj.items():
+        if not key:
+            continue
+        mem = e["members"]
+        for m in mem.values():
+            m["sessions"] = max(m["sessions"], m["uploaded"])  # version-1 uploaders send no project list
+        first = min((m["first"] for m in mem.values() if m["first"]), default=None)
+        last = max((m["last"] for m in mem.values() if m["last"]), default=None)
+        choice = choices.get(key)
+        if choice is not None and choice.hidden_at and (last is None or last <= choice.hidden_at):
+            continue  # deleted, and nobody has worked on it since
+        status = choice.status if choice and choice.status in STATUSES else (
+            "In progress" if last and last >= now - timedelta(days=ACTIVE_DAYS) else "On hold")
+        manual = not e["names"]
+        folder = max(set(e["names"]), key=e["names"].count) if e["names"] else (
+            choice.display_name if choice and choice.display_name else key)
+        agenda = _by_member(choice.agenda if choice else None)
+        deliverables = _by_member(choice.deliverables if choice else None)
+        out.append({
+            "key": key,
+            "name": (choice.display_name if choice and choice.display_name else None) or folder,
+            "folder": folder,
+            "folders": sorted(set(e["names"]), key=str.lower),  # everyone's folder names for it
+            "start_date": _date_str(choice.start_date if choice and choice.start_date else first),
+            "start_date_set": bool(choice and choice.start_date),
+            "first_activity": _date_str(first),
+            "last_active": _iso_z(last),
+            "sessions": sum(m["sessions"] for m in mem.values()),
+            "status": status,
+            "status_set": bool(choice and choice.status),
+            "description": (choice.description if choice and choice.description else None) or e["desc"] or "",
+            "description_set": bool(choice and choice.description),
+            "manual": manual,
+            "members": [{
+                "id": t["id"], "name": t["name"], "connected": t["id"] in connected,
+                "sessions": mem[t["id"]]["sessions"] if t["id"] in mem else 0,
+                "first_activity": _date_str(mem[t["id"]]["first"]) if t["id"] in mem else None,
+                "last_active": _iso_z(mem[t["id"]]["last"]) if t["id"] in mem else None,
+                "agenda": agenda.get(t["id"], []),
+                "deliverables": deliverables.get(t["id"], []),
+            } for t in members],
+        })
+    out.sort(key=lambda x: x["last_active"] or "", reverse=True)
+    return {
+        "statuses": STATUSES,
+        "team": [{**m, "connected": m["id"] in connected, "you": m["id"] == viewer} for m in members],
+        "projects": out,
+    }
+
+
+def _aliases() -> dict[str, str]:
+    w = db.workbench_projects
+    with db.engine().connect() as c:
+        return {r.key: r.merged_into for r in c.execute(
+            select(w.c.key, w.c.merged_into).where(w.c.merged_into.is_not(None))).all()}
+
+
+def _by_member(raw) -> dict[str, list[dict]]:
+    """Stored lists: {member email: [{id, text, done, due}]}."""
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, list)} if isinstance(data, dict) else {}
+
+
+STAGES = ("progress", "overdue")  # what a deliverable is marked as on the map; None: not started yet
+MAX_LOG = 60
+
+
+def _clean_items(items, with_due: bool) -> list[dict]:
+    """[{id, text, done, due?, stage?}] from the page: text required, ids kept (or made), at most MAX_ITEMS.
+    Dates and history (added, log) are the server's own: see _stamp."""
+    if not isinstance(items, list):
+        raise ValueError("Expected a list.")
+    out = []
+    for it in items[:MAX_ITEMS]:
+        if not isinstance(it, dict):
+            continue
+        text = str(it.get("text") or "").strip()[:500]
+        if not text:
+            continue
+        item = {"id": str(it.get("id") or "")[:32] or secrets.token_hex(6), "text": text, "done": bool(it.get("done"))}
+        if with_due:
+            try:
+                item["due"] = date.fromisoformat(str(it["due"])[:10]).isoformat() if it.get("due") else None
+            except ValueError:
+                item["due"] = None
+        stage = it.get("stage")
+        item["stage"] = stage if stage in STAGES else None
+        out.append(item)
+    return out
+
+
+def _state(item: dict) -> str:
+    return "done" if item.get("done") else (item.get("stage") or "planned")
+
+
+def _stamp(old: list[dict], new: list[dict], today: str) -> list[dict]:
+    """Keep each item's history: when it was added and a log of [{s: planned|progress|overdue|done, at: date}],
+    one entry a day at most (the day's last state). The Sprints view reads each week from it."""
+    before = {i.get("id"): i for i in old or [] if isinstance(i, dict)}
+    for item in new:
+        prev = before.get(item["id"], {})
+        item["added"] = prev.get("added") or today
+        log = [e for e in prev.get("log") or [] if isinstance(e, dict) and e.get("s") and e.get("at")]
+        if not log and prev:  # an item from before there was a history: it was in this state already
+            log = [{"s": _state(prev), "at": prev.get("added") or today}]
+        state = _state(item)
+        if not log or log[-1]["s"] != state:
+            if log and log[-1]["at"] == today:
+                log[-1] = {"s": state, "at": today}
+                if len(log) > 1 and log[-2]["s"] == state:  # changed back the same day
+                    log.pop()
+            else:
+                log.append({"s": state, "at": today})
+        item["log"] = log[-MAX_LOG:]
+    return new
+
+
+def add_project(user_id: str, body: dict) -> dict:
+    """A project added by hand (e.g. not started in Claude Code yet). If someone later works on a folder with the same
+    name in Claude Code, it becomes that project."""
+    name = str(body.get("name") or "").strip()[:255]
+    if not name:
+        raise ValueError("Give the project a name.")
+    key = _key(name)
+    projects = board()["projects"]
+    same = _resolve(key, _aliases())
+    if any(p["key"] in (key, same) for p in projects):
+        other = next(p["name"] for p in projects if p["key"] in (key, same))
+        raise ValueError(f"There is already a project called “{other}”.")
+    w = db.workbench_projects
+    status = body.get("status") or "Planned"
+    if status not in STATUSES:
+        raise ValueError(f"Status must be one of: {', '.join(STATUSES)}.")
+    try:
+        start = date.fromisoformat(str(body["start_date"])[:10]) if body.get("start_date") else datetime.now(TZ).date()
+    except ValueError:
+        raise ValueError("Start date must be YYYY-MM-DD.") from None
+    values = dict(display_name=name, status=status, start_date=start, hidden_at=None, merged_into=None,
+                  description=str(body.get("description") or "").strip()[:4000] or None,
+                  updated_by=user_id, updated_at=db.utcnow())
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        if c.execute(select(w.c.key).where(w.c.key == key)).first():  # deleted earlier: bring it back, fresh
+            c.execute(update(w).where(w.c.key == key).values(agenda=None, deliverables=None, **values))
+        else:
+            c.execute(w.insert().values(key=key, **values))
+    return next(p for p in board(user_id)["projects"] if p["key"] == key)
+
+
+def delete_project(user_id: str, key: str) -> dict:
+    """Delete a project from the Workbench. One added by hand is removed for good; one from Claude Code is hidden
+    (its folder is still on someone's computer) until someone works on it again."""
+    proj_list = board()["projects"]
+    key = _resolve(_key(key), _aliases())
+    proj = next((p for p in proj_list if p["key"] == key), None)
+    if proj is None:
+        raise LookupError("No such project.")
+    w = db.workbench_projects
+    with db.engine().begin() as c:
+        if proj["manual"]:
+            c.execute(w.delete().where(w.c.key == key))
+        elif c.execute(select(w.c.key).where(w.c.key == key)).first():
+            c.execute(update(w).where(w.c.key == key).values(hidden_at=db.utcnow(), updated_by=user_id, updated_at=db.utcnow()))
+        else:
+            c.execute(w.insert().values(key=key, hidden_at=db.utcnow(), updated_by=user_id, updated_at=db.utcnow()))
+    return {"deleted": key, "removed": proj["manual"]}
+
+
+def update_project(user_id: str, key: str, changes: dict) -> dict:
+    """Change a project's name, status, start date or description (for the whole team), or one member's agenda or
+    deliverables on it (changes["member"] says whose)."""
+    key = _key(key)
+    values = {}
+    if "status" in changes:
+        if changes["status"] not in STATUSES:
+            raise ValueError(f"Status must be one of: {', '.join(STATUSES)}.")
+        values["status"] = changes["status"]
+    if "start_date" in changes:
+        raw = changes["start_date"]
+        try:
+            values["start_date"] = date.fromisoformat(str(raw)[:10]) if raw else None  # None: first activity
+        except ValueError:
+            raise ValueError("Start date must be YYYY-MM-DD.") from None
+    new_name = None
+    if "name" in changes:
+        new_name = str(changes["name"] or "").strip()[:255]
+        if not new_name:
+            raise ValueError("Give the project a name.")
+        values["display_name"] = new_name
+    if "description" in changes:  # empty: back to the one from the README
+        values["description"] = str(changes["description"] or "").strip()[:4000] or None
+    lists = {f: _clean_items(changes[f], with_due=True) for f in ("agenda", "deliverables") if f in changes}
+    member = str(changes.get("member") or "").strip().lower()
+    if lists and member not in {m["id"] for m in team()}:
+        raise ValueError("Say whose list this is: a member of the team.")
+    if not values and not lists:
+        raise ValueError("Nothing to change.")
+    projects = board()["projects"]
+    aliases = _aliases()
+    key = _resolve(key, aliases)
+    if not any(p["key"] == key for p in projects):
+        raise LookupError("No such project.")
+    w = db.workbench_projects
+    alias = None
+    if new_name:
+        alias = _key(new_name)
+        other = next((p for p in projects if p["key"] in (alias, _resolve(alias, aliases)) and p["key"] != key), None)
+        if other is not None:
+            if not changes.get("merge"):
+                raise ValueError(f"There is already a project called “{other['name']}”.")
+            return _merge(user_id, key, other["key"], new_name)
+        if alias == key:
+            alias = None
+    values.update(updated_by=user_id, updated_at=db.utcnow())
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        if alias:  # renamed: a folder with the new name (on anyone's computer) is this project too
+            if c.execute(select(w.c.key).where(w.c.key == alias)).first():
+                c.execute(update(w).where(w.c.key == alias).values(merged_into=key, updated_by=user_id, updated_at=db.utcnow()))
+            else:
+                c.execute(w.insert().values(key=alias, merged_into=key, updated_by=user_id, updated_at=db.utcnow()))
+        row = c.execute(select(w.c.key, w.c.agenda, w.c.deliverables).where(w.c.key == key)).first()
+        for field, items in lists.items():  # read and write in one transaction: other members' lists stay as they are
+            current = _by_member(getattr(row, field) if row else None)
+            current[member] = _stamp(current.get(member, []), items, datetime.now(TZ).date().isoformat())
+            values[field] = json.dumps(current, ensure_ascii=False)
+        if row:
+            c.execute(update(w).where(w.c.key == key).values(**values))
+        else:
+            c.execute(w.insert().values(key=key, **values))
+    return next(p for p in board(user_id)["projects"] if p["key"] == key)
+
+
+def _merge(user_id: str, source: str, target: str, name: str) -> dict:
+    """Two entries are the same project (e.g. folders named differently on two computers): `source` becomes another
+    name for `target`, everyone's lists are put together, and the project is called `name`."""
+    w = db.workbench_projects
+    now = db.utcnow()
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        src = c.execute(select(w).where(w.c.key == source)).first()
+        dst = c.execute(select(w).where(w.c.key == target)).first()
+        values = dict(_combined(dst, src) if src else {}, display_name=name, hidden_at=None,
+                      updated_by=user_id, updated_at=now)
+        if dst:
+            c.execute(update(w).where(w.c.key == target).values(**values))
+        else:
+            c.execute(w.insert().values(key=target, **values))
+        moved = dict(merged_into=target, agenda=None, deliverables=None, updated_by=user_id, updated_at=now)
+        if src:
+            c.execute(update(w).where(w.c.key == source).values(**moved))
+        else:
+            c.execute(w.insert().values(key=source, **moved))
+        c.execute(update(w).where(w.c.merged_into == source).values(merged_into=target))
+    return next(p for p in board(user_id)["projects"] if p["key"] == target)
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "team":
+        for m in team():
+            print(f"{m['name']:<24} {m['id']}")
+    elif cmd == "show":
+        for p in board()["projects"]:
+            who = ", ".join(f"{m['name']} {m['sessions']}" for m in p["members"] if m["sessions"])
+            print(f"{p['status']:<12} {p['start_date'] or '-':<11} {p['sessions']:>4}  {p['name']}  ({who})")
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

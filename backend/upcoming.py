@@ -1,4 +1,7 @@
-"""Upcoming meetings for the Meetings sidebar, from Gmail calendar invites and Granola, merged into one list.
+"""Upcoming meetings for the Meetings sidebar, from Google Calendar, Gmail invites, emails and Granola, merged.
+
+- Calendar (Relationship Managers who connected Google Calendar): the events on their primary calendar, exactly as
+  Google has them (repeats expanded, attendees, Meet link). Events they declined are left out.
 
 - Gmail: recent invitation emails (Google Calendar, Outlook, ...). Each one carries the event as an iCalendar
   (text/calendar) part: start, end, title, organizer, meeting link, recurrence, cancellations. If an invite has no
@@ -404,6 +407,112 @@ def granola_list(user_id: str, args: dict) -> list[dict] | None:
     return out
 
 
+# ---------- Google Calendar (role app: Relationship Managers, see composio_setup.ROLE_TOOLKITS) ----------
+CALENDAR = "googlecalendar"
+SKIP_EVENT_TYPES = {"workingLocation", "outOfOffice", "focusTime", "birthday"}
+
+
+def calendar_call(user_id: str, slug: str, args: dict):
+    """Run one Google Calendar tool on this user's own confirmed connection. None when Calendar isn't theirs or
+    isn't connected; raises when Google answers with an error."""
+    from auth import verified_accounts
+    from composio_setup import client, user_toolkits
+
+    account = verified_accounts(user_id).get(CALENDAR)
+    if not account or CALENDAR not in user_toolkits(user_id):
+        return None
+    res = client().tools.execute(slug, args, user_id=user_id, connected_account_id=account,
+                                 dangerously_skip_version_check=True)
+    data = res if isinstance(res, dict) else getattr(res, "__dict__", {})
+    if data.get("successful") is False:
+        raise RuntimeError(str(data.get("error") or "Google Calendar didn't answer"))
+    return data.get("data") or {}
+
+
+def _event_items(value) -> tuple[list[dict], str | None]:
+    """(events, nextPageToken) wherever the answer nests them."""
+    if isinstance(value, dict):
+        for key in ("items", "events"):
+            if isinstance(value.get(key), list):
+                return [e for e in value[key] if isinstance(e, dict)], value.get("nextPageToken")
+        for v in value.values():
+            items, token = _event_items(v)
+            if items:
+                return items, token
+    return [], None
+
+
+def _gtime(t: dict | None) -> tuple[datetime | None, bool]:
+    t = t or {}
+    if t.get("dateTime"):
+        return _parse_when(t["dateTime"]), False
+    if t.get("date"):
+        d = date.fromisoformat(t["date"])
+        return datetime(d.year, d.month, d.day, tzinfo=TZ), True
+    return None, False
+
+
+def _person(a: dict) -> str:
+    email, name = a.get("email") or "", (a.get("displayName") or "").strip()
+    return f"{name} <{email}>" if name else email
+
+
+def calendar_list(user_id: str, lo: datetime, hi: datetime) -> list[dict] | None:
+    """The user's primary-calendar events overlapping [lo, hi), as [{title, start, end, all_day, organizer, link,
+    people, recurring, description, location}]. None when Google Calendar isn't connected for this user."""
+    events, token = [], None
+    for _ in range(5):
+        args = {"calendarId": "primary", "timeMin": lo.isoformat(), "timeMax": hi.isoformat(), "singleEvents": True,
+                "orderBy": "startTime", "maxResults": 250, "maxAttendees": 30, "timeZone": "Asia/Kolkata"}
+        if token:
+            args["pageToken"] = token
+        data = calendar_call(user_id, "GOOGLECALENDAR_EVENTS_LIST", args)
+        if data is None:
+            return None
+        items, token = _event_items(data)
+        events += items
+        if not token:
+            break
+    out = []
+    for ev in events:
+        if ev.get("status") == "cancelled" or ev.get("eventType") in SKIP_EVENT_TYPES:
+            continue
+        attendees = [a for a in ev.get("attendees") or [] if isinstance(a, dict) and not a.get("resource")]
+        if any(a.get("self") and a.get("responseStatus") == "declined" for a in attendees):
+            continue  # the user said they won't go
+        start, all_day = _gtime(ev.get("start"))
+        end, _ = _gtime(ev.get("end"))
+        if not start:
+            continue
+        entry = next((e.get("uri") for e in (ev.get("conferenceData") or {}).get("entryPoints") or []
+                      if e.get("entryPointType") == "video"), None)
+        found = LINK.search(" ".join(str(ev.get(k) or "") for k in ("location", "description")))
+        organizer = ev.get("organizer") or {}
+        out.append({
+            "title": (ev.get("summary") or "(no title)").strip(),
+            "start": start, "end": end, "all_day": all_day,
+            "organizer": "" if organizer.get("self") else _person(organizer),
+            "link": ev.get("hangoutLink") or entry or (found.group(0) if found else None),
+            "people": [_person(a) for a in attendees if not a.get("self") and a.get("email")],
+            "recurring": bool(ev.get("recurringEventId")),
+            "description": re.sub(r"<[^>]+>", " ", html.unescape(ev.get("description") or ""))[:3000].strip(),
+            "location": ev.get("location") or "",
+            "calendar_id": ev.get("id"),
+        })
+    return out
+
+
+def calendar_events(user_id: str) -> list[dict] | None:
+    now = _now()
+    return calendar_list(user_id, now - timedelta(hours=12), now + timedelta(days=DAYS))
+
+
+def has_calendar(user_id: str) -> bool:
+    from composio_setup import user_toolkits
+
+    return CALENDAR in user_toolkits(user_id)
+
+
 # ---------- merge ----------
 def _norm(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
@@ -455,6 +564,8 @@ def _fetch(user_id: str) -> dict:
     now = _now()
     horizon = now + timedelta(days=DAYS)
     jobs = {"invite": gmail_events, "email": email_events, "granola": granola_events}
+    if has_calendar(user_id):  # Relationship Managers: Google Calendar is the most exact source
+        jobs = {"calendar": calendar_events, **jobs}
     status, found = {}, {}
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         futures = {k: pool.submit(fn, user_id) for k, fn in jobs.items()}
@@ -466,8 +577,8 @@ def _fetch(user_id: str) -> dict:
                 found[k], status[k] = [], f"error: {e}"[:200]
 
     meetings: list[dict] = []
-    for source in ("invite", "granola", "email"):  # calendar invites are the most exact, so they come first
-        for e in _upcoming(found[source], now, horizon):
+    for source in ("calendar", "invite", "granola", "email"):  # the most exact sources first
+        for e in _upcoming(found.get(source) or [], now, horizon):
             same = next((m for m in meetings if _same(m, e)), None)
             if same:
                 if source not in same["sources"]:
@@ -478,7 +589,8 @@ def _fetch(user_id: str) -> dict:
                 continue
             meetings.append({"title": e["title"], "start": e["start"], "end": e.get("end"),
                              "all_day": bool(e.get("all_day")), "organizer": e.get("organizer") or "",
-                             "link": e.get("link"), "recurring": bool(e.get("rrule")), "sources": [source],
+                             "link": e.get("link"), "recurring": bool(e.get("rrule") or e.get("recurring")),
+                             "sources": [source],
                              "granola_id": e.get("granola_id"), "people": people_of(e)})
     meetings.sort(key=lambda m: (m["start"], m["title"]))
     meetings = meetings[:MAX_MEETINGS]

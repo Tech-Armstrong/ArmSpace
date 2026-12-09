@@ -49,6 +49,28 @@ const PATHS = {
       <rect x="14" y="14" width="7" height="7" rx="1" />
     </>
   ),
+  grip: (
+    <>
+      <circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" />
+      <circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" />
+      <circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" />
+    </>
+  ),
+  trash: <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />,
+  back: <path d="M19 12H5M12 19l-7-7 7-7" />,
+  zoom: (
+    <>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </>
+  ),
+  flow: (
+    <>
+      <rect x="3" y="9" width="6" height="6" rx="1" />
+      <rect x="15" y="3" width="6" height="6" rx="1" />
+      <rect x="15" y="15" width="6" height="6" rx="1" />
+      <path d="M9 12h2a2 2 0 0 0 2-2V8a2 2 0 0 1 2-2M11 12a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2" />
+    </>
+  ),
   mail: (
     <>
       <rect x="2" y="4" width="20" height="16" rx="2" />

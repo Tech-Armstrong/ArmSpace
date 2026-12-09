@@ -13,11 +13,11 @@ function fetchWithin(path, opts, ms) {
   return fetch(path, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
 }
 
-async function post(path, body, ms) {
+async function post(path, body, ms, method = "POST") {
   let res;
   try {
     res = await fetchWithin(path, {
-      method: "POST",
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }, ms);
@@ -93,8 +93,11 @@ export const api = {
   // -> { status: "sign_in" | "connect", user_id, steps } | { status: "choose_role", roles } | { status: "choose_manager" }
   //    | { status: "ready", session_id, user_id, role, has_manager, manager_email, eod_to }
   // manager: { has_manager, manager_email } from "Do you have a reporting manager?" (Cc on EOD reports)
-  startSession: (userId, role, manager) =>
-    retry(() => post("/api/session", { user_id: userId, role: role || null, ...managerBody(manager) }, 45000), 2),
+  // person: their name, on a shared team login (e.g. techops@…): the server gives them their own account on it
+  startSession: (userId, role, manager, person) =>
+    retry(() => post("/api/session", {
+      user_id: userId, role: role || null, ...managerBody(manager), ...(person ? { person } : {}),
+    }, 45000), 2),
   connect: (userId, toolkit, role, manager) =>
     post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager) }),
   setManager: (manager) => post("/api/manager", managerBody(manager)),
@@ -113,6 +116,17 @@ export const api = {
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
     return data;
   },
+  // their own Daily Work Report (.xlsx): replaces their copy; EODs add rows to it from then on -> work report status
+  uploadWorkReport: async (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/work-report/upload", { method: "POST", body: form }).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
+    return data;
+  },
+  resetWorkReport: () => post("/api/work-report", {}, 0, "DELETE"),
   // Long turns (an EOD takes minutes) run in the background on the server; we poll until the Turn is ready.
   // Files for the next EOD email: -> { attachments: [{ id, name, size }] }
   attachments: () => get("/api/attachments"),
@@ -139,6 +153,31 @@ export const api = {
   // -> { loaded, file, count, total, rm_names, existing, prospects, sources,
   //      folders: { existing: [{ name, status, in_list, email, aum, family_id, meetings: [...] }], prospects: [...] } }
   clients: (refresh) => get(`/api/clients${refresh ? "?refresh=1" : ""}`),
+  // Tech & Automation only: Claude Code sessions in the EOD.
+  // -> { connected, computers: [{ machine, connected_at, last_used_at }], last_upload_at, sessions_today }
+  claudeCode: () => get("/api/claude-code"),
+  // -> { server, token, commands: { windows, unix } } (the key is shown only once)
+  claudeCodeConnect: () => post("/api/claude-code/connect", {}),
+  claudeCodeDisconnect: () => post("/api/claude-code/disconnect", {}),
+  // The user's Daily Work Report (from the fixed template; filled in and attached to every EOD):
+  // -> { loaded, filename, rows, last_date, employee, new, updated_at } | { loaded: false, error }
+  workReport: () => get("/api/work-report"),
+  // Workbench (Tech & Automation): Claude Code projects.
+  // -> { statuses, projects: [{ key, name, folder, start_date, start_date_set, last_active, sessions, status, recent }],
+  //      claude_code: { connected, ... } }
+  // the CEO's dashboard: the Tech & Automation team (projects, deliverables, EODs, leave, Claude Code)
+  dashboard: () => get("/api/dashboard"),
+  workbench: () => get("/api/workbench"),
+  // add a project by hand: { name, description?, start_date?, status? } -> the new project
+  addWorkbenchProject: (body) => post("/api/workbench/projects", body),
+  // -> { deleted, removed } (removed: added by hand and gone; otherwise hidden until someone works on it again)
+  deleteWorkbenchProject: (key) => post(`/api/workbench/projects/${encodeURIComponent(key)}`, {}, 0, "DELETE"),
+  // profiles on a shared team login (e.g. techops@…) -> { login, profiles: [{ id, name, you }] }
+  profiles: () => get("/api/profiles"),
+  deleteProfile: (id) => post(`/api/profiles/${encodeURIComponent(id)}`, {}, 0, "DELETE"),
+  // changes: { status?, start_date? (YYYY-MM-DD, or null for the first activity), name? } -> the updated project
+  updateWorkbenchProject: (key, changes) =>
+    post(`/api/workbench/projects/${encodeURIComponent(key)}`, changes, 0, "PATCH"),
   upcoming: (refresh) => get(`/api/meetings/upcoming${refresh ? "?refresh=1" : ""}`),
   // EOD edited in the approval card -> the body exactly as it will be sent (times and summary worked out)
   normalizeEod: (bodyHtml) => post("/api/eod/normalize", { body_html: bodyHtml }),

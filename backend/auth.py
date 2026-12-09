@@ -12,6 +12,7 @@ to log in. A new device or browser repeats step 2. The confirmed Composio connec
 """
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -19,7 +20,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, false, or_, select, update
 
 import db
 
@@ -35,6 +36,149 @@ _pending: dict[str, dict] = {}  # state -> {user_id, toolkit, account_id, create
 def normalize_email(raw: str) -> str | None:
     e = (raw or "").strip().lower()
     return e if EMAIL_RE.match(e) else None
+
+
+# ---------- shared team logins ----------
+# The Tech & Automation team's main email, which everyone on the team signs in with (TECH_SHARED_LOGINS in .env, comma
+# separated), e.g. techops@armstrong-cap.com. After it, the sign-in asks for their name and opens their own account:
+# - the people in TECH_TEAM_EMAILS (comma separated): each one's dedicated address, e.g.
+#   aishwarya.conveyingconcepts@gmail.com, divyanshu@armstrong-cap.com; their name is matched to it;
+# - anyone else: a profile at a plus address of the login made from the name, techops+name@armstrong-cap.com.
+# Google sign-in is done with the team mailbox (a dedicated person may also use their own). EODs, the Work Report,
+# Claude Code uploads and Workbench lists stay apart per person.
+SHARED_ROLE = "Tech & Automation"
+
+
+def shared_logins() -> list[str]:
+    return [e for e in (normalize_email(x) for x in os.getenv("TECH_SHARED_LOGINS", "").split(",")) if e]
+
+
+def team_emails() -> list[str]:
+    """The people who sign in through the team login with an address of their own (TECH_TEAM_EMAILS)."""
+    return [e for e in (normalize_email(x) for x in os.getenv("TECH_TEAM_EMAILS", "").split(",")) if e]
+
+
+def login_for(user_id: str | None) -> str | None:
+    """The team login an account belongs to (the login itself, a techops+name profile or a dedicated address), or None."""
+    logins = shared_logins()
+    if not user_id or not logins:
+        return None
+    if user_id in logins:
+        return user_id
+    local, _, domain = user_id.partition("@")
+    if "+" in local and f"{local.split('+', 1)[0]}@{domain}" in logins:
+        return f"{local.split('+', 1)[0]}@{domain}"
+    return logins[0] if user_id in team_emails() else None
+
+
+def mailbox(user_id: str | None) -> str | None:
+    """The Google account to sign in with: the team login for anyone on it, else the address itself."""
+    return login_for(user_id) or user_id
+
+
+def mailboxes(user_id: str) -> set[str]:
+    """Google accounts accepted at sign-in: the team login, and a dedicated person's own address too."""
+    login = login_for(user_id)
+    if not login:
+        return {user_id}
+    return {login, user_id} if "+" not in user_id.split("@")[0] and user_id != login else {login}
+
+
+def is_shared(user_id: str | None) -> bool:
+    """On a team login: the login itself, a profile on it or a dedicated address."""
+    return login_for(user_id) is not None
+
+
+def is_profile(user_id: str | None) -> bool:
+    """A techops+name profile (not a dedicated address, not the login): the kind that can be deleted from the rail."""
+    login = login_for(user_id)
+    return bool(login) and user_id != login and "+" in user_id.split("@")[0]
+
+
+def person_id(login: str, name: str) -> str:
+    """techops@armstrong-cap.com + "Aishwarya" -> techops+aishwarya@armstrong-cap.com. Case, spaces and punctuation
+    are ignored, so "aishwarya " and "Aishwarya" are the same person."""
+    slug = re.sub(r"[^a-z0-9]", "", (name or "").lower())[:40]
+    if not slug:
+        raise ValueError("Enter your name.")
+    local, domain = login.split("@", 1)
+    return f"{local}+{slug}@{domain}"
+
+
+def _name_from_email(email: str) -> str:
+    local = email.split("@")[0].split("+")[-1]
+    first = re.split(r"[._-]", local)[0]
+    return first[:1].upper() + first[1:]
+
+
+def _words(name: str) -> list[str]:
+    return [w for w in re.split(r"[^a-z0-9]+", (name or "").lower()) if w]
+
+
+def shared_profiles(login: str) -> list[dict]:
+    """[{id, name, dedicated}] for everyone on a team login: the dedicated addresses, then techops+name profiles."""
+    local, domain = login.split("@", 1)
+    dedicated = [e for e in team_emails() if login_for(e) == login]
+    with db.engine().connect() as c:
+        rows = c.execute(select(db.users.c.id, db.users.c.display_name).where(or_(
+            db.users.c.id.like(f"{local}+%@{domain}"), db.users.c.id.in_(dedicated) if dedicated else false()))).all()
+    names = {r.id: r.display_name for r in rows}
+    out = [{"id": e, "name": names.get(e) or _name_from_email(e), "dedicated": True} for e in dedicated]
+    out += [{"id": r.id, "name": r.display_name or _name_from_email(r.id), "dedicated": False}
+            for r in rows if is_profile(r.id) and login_for(r.id) == login]
+    return sorted(out, key=lambda p: p["name"].lower())
+
+
+def match_person(login: str, name: str) -> str:
+    """The account for a name typed on a shared login: the same person as before when it's the same name written
+    differently ("aishwarya", "Aishwarya Singh", "Aishwariya"), else a new one. Two people with the same first name
+    stay apart when both give different surnames."""
+    from difflib import SequenceMatcher
+
+    new = person_id(login, name)  # raises on an empty name
+    profiles = shared_profiles(login)
+    if any(p["id"] == new for p in profiles):
+        return new
+    words = _words(name)
+    best, best_score = None, 0.0
+    for p in profiles:
+        theirs = _words(p["name"]) or _words(_name_from_email(p["id"]))
+        first = SequenceMatcher(None, words[0], theirs[0]).ratio()
+        if first < 0.85:  # a different first name (allows a typo or two)
+            continue
+        rest, their_rest = words[1:], theirs[1:]
+        if rest and their_rest and rest[0][0] != their_rest[0][0]:
+            continue  # Rahul Sharma is not Rahul Verma
+        score = first + SequenceMatcher(None, "".join(words), "".join(theirs)).ratio()
+        if score > best_score:
+            best, best_score = p["id"], score
+    return best or new
+
+
+# every table with a user's own rows (children before parents); see delete_profile
+_USER_TABLES = ["notes", "messages", "conversations", "claude_sessions", "claude_projects", "claude_tokens",
+                "daily_summaries", "monthly_summaries", "memories", "leave_days", "tracker_data", "meeting_metadata",
+                "work_reports", "devices", "connected_accounts"]
+
+
+def delete_profile(user_id: str) -> list[str]:
+    """Delete an account on a shared login with everything that is theirs (EODs, chats, Claude Code uploads, Work
+    Report, ...). Returns the Composio connection ids it had, for the caller to remove too."""
+    if not is_profile(user_id):
+        raise ValueError("Only a techops+name profile can be deleted here, not a team member's own address.")
+    with db.engine().begin() as c:
+        accounts = [r.account_id for r in c.execute(select(db.connected_accounts).where(
+            db.connected_accounts.c.user_id == user_id)).all() if getattr(r, "account_id", None)]
+        convs = [r.id for r in c.execute(select(db.conversations.c.id).where(db.conversations.c.user_id == user_id)).all()]
+        for name in _USER_TABLES:
+            t = db.metadata.tables[name]
+            if name == "messages":
+                if convs:
+                    c.execute(delete(t).where(t.c.conversation_id.in_(convs)))
+            else:
+                c.execute(delete(t).where(t.c.user_id == user_id))
+        c.execute(delete(db.users).where(db.users.c.id == user_id))
+    return accounts
 
 
 def _hash(token: str) -> str:
@@ -99,6 +243,30 @@ def valid_role(role: str | None) -> str | None:
     """The canonical role name if it's one of db.ROLES (case-insensitive), else None."""
     wanted = (role or "").strip().lower()
     return next((r for r in db.ROLES if r.lower() == wanted), None)
+
+
+CEO_ROLE = "CEO"
+
+
+def leaders() -> list[str]:
+    """The CEO's address(es) (CEO_EMAILS): no role or manager question; they get the leadership dashboard."""
+    return [e for e in (normalize_email(x) for x in os.getenv("CEO_EMAILS", "").split(",")) if e]
+
+
+def dashboard_preview() -> bool:
+    """DASHBOARD_PREVIEW=1: the Tech & Automation team may open the CEO dashboard too (to check it), without becoming CEO."""
+    return os.getenv("DASHBOARD_PREVIEW", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_leader(user_id: str | None) -> bool:
+    return bool(user_id) and user_id in leaders()
+
+
+def make_leader(user_id: str) -> None:
+    """The CEO's role (not one people can pick) and no reporting manager."""
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        c.execute(update(db.users).where(db.users.c.id == user_id).values(role=CEO_ROLE, has_manager=False, manager_email=None))
 
 
 def get_role(user_id: str) -> str | None:

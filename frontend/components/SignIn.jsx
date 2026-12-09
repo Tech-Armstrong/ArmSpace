@@ -8,7 +8,8 @@ export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", 
 
 /**
  * Sign-in in up to five steps:
- *   "email"   – email + role + "Do you have a reporting manager?" (their email goes in Cc on EOD reports)
+ *   "email"   – email + role + "Do you have a reporting manager?" (their email goes in Cc on EOD reports); on the
+ *               Tech & Automation team's shared login (e.g. techops@…) only their name instead
  *   "verify"  – Continue with Google (Composio's hosted sign-in); proves it's your mailbox
  *   "connect" – connect any remaining apps (e.g. Google Drive)
  *   "role"    – only for people who signed up before roles existed
@@ -16,7 +17,10 @@ export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", 
  */
 export default function SignIn({
   step, email, role, roles, manager, eod, steps, busy, error, onEmail, onConnect, onRole, onManager, onBack,
+  sharedLogins = [], sharedPeople = [], leaders = [], person = "",
 }) {
+  // a person on a shared login signs in to Google with the shared mailbox itself
+  const mailbox = sharedMailbox(email, sharedLogins) || email;
   return (
     <div className="signin">
       <ThemeToggle className="theme-corner" />
@@ -24,11 +28,11 @@ export default function SignIn({
         <Brand />
         {step === "email" && (
           <EmailStep
-            initial={email} initialRole={role} initialManager={manager} roles={roles} eod={eod}
-            busy={busy} error={error} onSubmit={onEmail}
+            initial={sharedMailbox(email, sharedLogins) || email} initialRole={role} initialManager={manager} roles={roles} eod={eod}
+            sharedLogins={sharedLogins} sharedPeople={sharedPeople} leaders={leaders} initialPerson={person} busy={busy} error={error} onSubmit={onEmail}
           />
         )}
-        {step === "verify" && <VerifyStep email={email} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />}
+        {step === "verify" && <VerifyStep email={mailbox} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />}
         {step === "connect" && (
           <ConnectStep email={email} steps={steps} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />
         )}
@@ -60,6 +64,19 @@ function RolePicker({ roles, value, onChange }) {
 }
 
 export const EMPTY_MANAGER = { has_manager: null, manager_email: "" };
+const SHARED_ROLE = "Tech & Automation";
+export const CEO_ROLE = "CEO";
+
+/** techops+aishwarya@x.com -> techops@x.com when techops@x.com is a shared login (also the login itself), else null. */
+export function sharedMailbox(email, sharedLogins) {
+  const e = (email || "").trim().toLowerCase();
+  const at = e.indexOf("@");
+  if (at < 0) return null;
+  const base = `${e.slice(0, at).split("+")[0]}${e.slice(at)}`;
+  return sharedLogins?.includes(base) ? base : null;
+}
+/** A Tech & Automation teammate's own address (TECH_TEAM_EMAILS): no role or manager to ask for. */
+export const isTeamEmail = (email, sharedPeople) => Boolean(sharedPeople?.includes((email || "").trim().toLowerCase()));
 const looksLikeEmail = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
 
 /** True once the manager question is fully answered (No, or Yes + a valid email). */
@@ -103,11 +120,15 @@ export function ManagerPicker({ value, onChange, eod, idPrefix = "mgr" }) {
   );
 }
 
-function EmailStep({ initial, initialRole, initialManager, roles, eod, busy, error, onSubmit }) {
+function EmailStep({ initial, initialRole, initialManager, initialPerson, sharedLogins, sharedPeople, leaders, roles, eod, busy, error, onSubmit }) {
   const [value, setValue] = useState(initial || "");
   const [role, setRole] = useState(initialRole || "");
   const [manager, setManager] = useState(initialManager || EMPTY_MANAGER);
-  const ready = Boolean(role) && managerReady(manager);
+  const [person, setPerson] = useState(initialPerson || "");
+  const shared = Boolean(sharedMailbox(value, sharedLogins)); // the team's shared login: just their name
+  const member = !shared && isTeamEmail(value, sharedPeople); // a teammate's own address: nothing else to ask
+  const leader = !shared && !member && isTeamEmail(value, leaders); // the CEO: straight to the dashboard
+  const ready = shared ? Boolean(person.trim()) : member || leader || (Boolean(role) && managerReady(manager));
   return (
     <>
       <h1>Your meetings and inbox, in one space.</h1>
@@ -119,7 +140,11 @@ function EmailStep({ initial, initialRole, initialManager, roles, eod, busy, err
         className="signin-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (value.trim() && ready) onSubmit(value.trim(), role, manager);
+          if (!value.trim() || !ready) return;
+          if (shared) onSubmit(value.trim(), SHARED_ROLE, { has_manager: false, manager_email: "" }, person.trim());
+          else if (member) onSubmit(value.trim(), SHARED_ROLE, { has_manager: false, manager_email: "" });
+          else if (leader) onSubmit(value.trim(), CEO_ROLE, { has_manager: false, manager_email: "" });
+          else onSubmit(value.trim(), role, manager);
         }}
       >
         <label htmlFor="userId">Work email</label>
@@ -134,8 +159,26 @@ function EmailStep({ initial, initialRole, initialManager, roles, eod, busy, err
           onChange={(e) => setValue(e.target.value)}
         />
         <p className="field-help">The Gmail or Google Workspace address you want summarized.</p>
-        <RolePicker roles={roles} value={role} onChange={setRole} />
-        <ManagerPicker value={manager} onChange={setManager} eod={eod} />
+        {shared ? (
+          <div className="shared-name">
+            <label htmlFor="person">Your name</label>
+            <input id="person" type="text" autoComplete="name" placeholder="e.g. Aishwarya" required autoFocus
+              value={person} onChange={(e) => setPerson(e.target.value)} maxLength={80} />
+            <p className="field-help">
+              This is the Tech &amp; Automation team’s shared login. Your name keeps your EODs, Claude Code work and
+              Workbench lists apart from your teammates’. Type it the same way each time.
+            </p>
+          </div>
+        ) : leader ? (
+          <p className="field-help">You’ll go straight to your dashboard of the team’s updates.</p>
+        ) : member ? (
+          <p className="field-help">Tech &amp; Automation. You can also sign in with the team’s shared login and your name.</p>
+        ) : (
+          <>
+            <RolePicker roles={roles} value={role} onChange={setRole} />
+            <ManagerPicker value={manager} onChange={setManager} eod={eod} />
+          </>
+        )}
         <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !ready}>
           {busy ? "Checking…" : "Continue"}
         </button>

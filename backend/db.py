@@ -31,6 +31,7 @@ from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.engine import Engine
 
 load_dotenv()
+import netfix  # noqa: E402,F401 - IPv4 first: broken IPv6 made every D1 call hang (see netfix.py)
 
 metadata = MetaData()
 
@@ -193,6 +194,85 @@ meeting_metadata = Table(
 )
 
 
+# Claude Code work in the EOD (Tech & Automation only), see claude_code.py.
+# Upload keys: one per connected computer. Only the SHA-256 is stored; the key itself lives in the user's
+# ~/.armspace/credentials.json. A key can only upload that user's Claude Code sessions, never read anything.
+claude_tokens = Table(
+    "claude_tokens", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("machine", String(255)),  # computer name the uploader reported
+    Column("created_at", DateTime, nullable=False, default=utcnow),
+    Column("last_used_at", DateTime),
+    mysql_charset="utf8mb4",
+)
+
+# One row per Claude Code session: prompts, Claude's replies and one-line tool summaries (secrets removed),
+# never tool output or file contents. Events older than claude_code.KEEP_DAYS are dropped on the next upload.
+claude_sessions = Table(
+    "claude_sessions", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("session_id", String(64), primary_key=True),
+    Column("project", String(255)),  # folder name the session ran in
+    Column("branch", String(255)),
+    Column("title", String(500)),
+    Column("machine", String(255)),
+    Column("first_at", DateTime),  # UTC, naive: first and last event kept
+    Column("last_at", DateTime),
+    Column("events", LongText, nullable=False),  # JSON [{t, k: user|assistant|tool, x}]
+    Column("uploaded_at", DateTime, nullable=False, default=utcnow),
+    Index("ix_claude_sessions_user_last", "user_id", "last_at"),
+    mysql_charset="utf8mb4",
+)
+
+
+# Workbench (Tech & Automation): one row per Claude Code project (a folder in ~/.claude/projects), see workbench.py.
+claude_projects = Table(
+    "claude_projects", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("key", String(255), primary_key=True),  # the folder name in ~/.claude/projects, e.g. d--Projects-historical-mf
+    Column("name", String(255), nullable=False),  # the project folder's own name, e.g. historical-mf
+    Column("display_name", String(255)),  # set by the user in the Workbench
+    Column("start_date", Date),  # first activity ever seen (only moves earlier), or set by the user
+    Column("start_date_set", Boolean, nullable=False, default=False),  # the user chose it: uploads don't change it
+    Column("last_active", DateTime),  # UTC, naive
+    Column("sessions", Integer, nullable=False, default=0),  # session files Claude Code still has for it
+    Column("status", String(32), nullable=False, default="In progress"),  # Workbench board column
+    Column("description", Text),  # from the project's README / package.json / pyproject.toml, sent by the uploader
+    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
+# Workbench: the team's choices for one project (shared by everyone on the team), keyed by the project's name in
+# lower case, which is how the same project on different people's computers is matched. See workbench.py.
+workbench_projects = Table(
+    "workbench_projects", metadata,
+    Column("key", String(255), primary_key=True),  # project name, letters and digits only, lower case: historicalmf
+    Column("display_name", String(255)),
+    Column("status", String(32)),  # None: worked out from activity
+    Column("start_date", Date),  # None: the earliest first activity of anyone on the team
+    Column("description", Text),  # None: the one read from the project's README by the uploader
+    Column("agenda", Text),  # JSON [{id, text, done, due}]: the project's to-do list
+    Column("deliverables", Text),  # JSON {member: [{id, text, due, done}]}
+    Column("hidden_at", DateTime),  # deleted in the Workbench: hidden until someone works on it again
+    Column("merged_into", String(255)),  # another name for that project (renamed or merged): its work goes there
+    Column("updated_by", Email),
+    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
+# Each user's running "Daily Work Report" workbook (Excel), see work_report.py. Every sent EOD adds that day's rows
+# to it and attaches it; the updated file becomes the starting point for the next EOD.
+work_reports = Table(
+    "work_reports", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("filename", String(255), nullable=False),  # the name it was uploaded with
+    Column("data", LongText, nullable=False),  # the .xlsx, base64
+    Column("updated_at", DateTime, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
+
 def backend() -> str:
     """'url' (DATABASE_URL set), 'd1' (Cloudflare D1, DB_BACKEND=d1) or 'mysql' (default)."""
     if os.getenv("DATABASE_URL"):
@@ -232,6 +312,12 @@ NEW_COLUMNS = [
     ("users", "has_manager", "BOOLEAN NULL"),
     ("users", "manager_email", "VARCHAR(320) NULL"),
     ("users", "display_name", "VARCHAR(255) NULL"),
+    ("claude_projects", "description", "TEXT NULL"),
+    ("workbench_projects", "description", "TEXT NULL"),
+    ("workbench_projects", "agenda", "TEXT NULL"),
+    ("workbench_projects", "deliverables", "TEXT NULL"),
+    ("workbench_projects", "hidden_at", "DATETIME NULL"),
+    ("workbench_projects", "merged_into", "VARCHAR(255) NULL"),
 ]
 
 
