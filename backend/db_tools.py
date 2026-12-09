@@ -31,12 +31,6 @@ TABLES = {
         "insert": ["month", "summary", "days_included"],
         "update": ["summary", "days_included"],
     },
-    "notes": {
-        "about": "notes and to-dos the user saved (action_items = [{text, done}])",
-        "read": ["id", "conversation_id", "title", "summary", "action_items", "notes", "created_at"],
-        "insert": ["title", "summary", "action_items", "notes"],
-        "update": ["title", "summary", "action_items", "notes"],
-    },
     "leave_days": {
         "about": "days this user marked as leave (read only here; use mark_leave to change)",
         "read": ["leave_date", "created_at"],
@@ -214,11 +208,11 @@ def make_db_tools(user_id: str) -> list:
 
     @tool
     def insert_record(table: str, values: dict) -> dict:
-        """Add one row for the user (daily_summaries, monthly_summaries or notes). Dates as '16-11-2026'.
+        """Add one row for the user (daily_summaries or monthly_summaries). Dates as '16-11-2026'.
         For a day or month that already has a row, use update_records instead.
 
         Args:
-            table: daily_summaries, monthly_summaries or notes.
+            table: daily_summaries or monthly_summaries.
             values: Column -> value, e.g. {"summary_date": "16-11-2026", "summary": "...", "source": "chat"}.
         """
         return run(insert, table, values)
@@ -228,7 +222,7 @@ def make_db_tools(user_id: str) -> list:
         """Change existing rows of the user's data. The user is asked to approve the change first.
 
         Args:
-            table: daily_summaries, monthly_summaries or notes.
+            table: daily_summaries or monthly_summaries.
             filters: Which rows, same format as fetch_records, e.g. {"summary_date": "16-11-2026"} or {"id": 12}.
             values: Columns to set, e.g. {"summary": "..."}.
         """

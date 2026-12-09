@@ -1000,21 +1000,7 @@ async def save_notes(body: NotesIn, request: Request):
     OUTPUT_DIR.mkdir(exist_ok=True)
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in title.lower())[:40].strip("-") or "notes"
     path = OUTPUT_DIR / f"notes-{now:%Y%m%d-%H%M%S}-{safe}.md"
-    path.write_text("".join(parts), encoding="utf-8")
-
-    def store():
-        with db.engine().begin() as c:
-            c.execute(db.notes.insert().values(
-                user_id=s["user_id"],
-                conversation_id=s["id"],
-                title=title[:255],
-                summary=body.summary.strip() or None,
-                action_items=[{"text": i.text.strip(), "done": i.done} for i in items] or None,
-                notes=body.notes.strip() or None,
-                created_at=db.utcnow(),
-            ))
-
-    await run_in_threadpool(store)
+    path.write_text("".join(parts), encoding="utf-8")  # notes are kept as files only (no database table)
     return {"path": f"outputs/{path.name}"}
 
 
