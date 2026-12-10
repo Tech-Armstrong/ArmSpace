@@ -178,6 +178,9 @@ export const api = {
   // changes: { status?, start_date? (YYYY-MM-DD, or null for the first activity), name? } -> the updated project
   updateWorkbenchProject: (key, changes) =>
     post(`/api/workbench/projects/${encodeURIComponent(key)}`, changes, 0, "PATCH"),
+  // the AI draws a project's architecture diagram from the team's Claude Code work, or changes `current` as
+  // `instruction` says: { instruction?, current? } -> { summary, nodes, edges, flows, sessions_read } (not saved)
+  draftArchitecture: (key, body) => post(`/api/workbench/architecture/${encodeURIComponent(key)}`, body, 240000),
   upcoming: (refresh) => get(`/api/meetings/upcoming${refresh ? "?refresh=1" : ""}`),
   // EOD edited in the approval card -> the body exactly as it will be sent (times and summary worked out)
   normalizeEod: (bodyHtml) => post("/api/eod/normalize", { body_html: bodyHtml }),

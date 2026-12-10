@@ -1,15 +1,17 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon";
+import Architecture, { ArchThumb } from "./Architecture";
 import { api } from "@/lib/api";
 
 /*
  * Workbench (Tech & Automation team): the team's Claude Code projects (folders in each member's ~/.claude/projects).
  * Map:     every project as a node. Click a project: it opens to show its description, and the team branch out of it.
  *          Click a person: their Deliverables (in priority order); each one can be marked In progress or Overdue,
- *          and the In progress and Overdue panels (read-only) list them.
+ *          and the In progress, Overdue and Completed panels (read-only) list them; ticked ones go to Completed.
  * Sprints: a week at a time: everyone's deliverables planned, in progress, overdue and delivered that week, read from
  *          each one's history (kept by the server). Click a card to open that person on the map.
+ * Architecture: a project's architecture diagram (see Architecture.jsx), opened from the project's details.
  */
 
 const STATUS_CLASS = { Planned: "planned", "In progress": "progress", "On hold": "hold", Done: "done" };
@@ -64,6 +66,18 @@ export function stageOf(member, stage, today = todayIso()) {
   ];
 }
 const overdueOf = (member, today) => stageOf(member, "overdue", today);
+
+/** When an item was ticked done (from its history kept by the server), or null if not known. */
+const doneOn = (i) => { const l = i.log?.[i.log.length - 1]; return l?.s === "done" ? l.at : null; };
+
+/** One person's ticked deliverables (and older to-do tasks), the most recently done first. */
+export function completedOf(member) {
+  const items = [
+    ...(member.deliverables || []).map((d, n) => ({ ...d, rank: n + 1, from: "deliverables" })),
+    ...(member.agenda || []).map((t) => ({ ...t, from: "agenda" })),
+  ].filter((i) => i.done);
+  return items.sort((a, b) => (doneOn(b) || "").localeCompare(doneOn(a) || ""));
+}
 
 /** Totals over everyone on a project. */
 function projectCounts(p, today = todayIso()) {
@@ -122,6 +136,7 @@ export default function Workbench({ onMenu }) {
   const [picked, setPicked] = useState(() => new Set()); // project filter: keys shown (empty = all)
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
+  const [arch, setArch] = useState(null); // project key: its architecture diagram, full screen
 
   const load = useCallback(async () => {
     setData((d) => ({ ...d, loading: true, error: "" }));
@@ -213,6 +228,17 @@ export default function Workbench({ onMenu }) {
     setFocus((f) => (f?.key === key ? null : f));
   }
 
+  // the diagram saves itself (debounced); the page keeps the project up to date without touching the diagram
+  const saveArch = useCallback(async (diagram) => {
+    const updated = await api.updateWorkbenchProject(arch, { architecture: diagram });
+    setData((d) => ({ ...d, projects: d.projects.map((p) => (p.key === updated.key ? updated : p)) }));
+  }, [arch]);
+  const draftArch = useCallback((body) => api.draftArchitecture(arch, body), [arch]);
+  const whoName = useCallback((id) => data.team.find((m) => m.id === id)?.name?.split(" ")[0] || String(id).split("@")[0], [data.team]);
+  const archOf = arch ? data.projects.find((p) => p.key === arch) || null : null;
+  const openArch = (k) => { setFocus(null); setArch(k); };
+  const closeArch = () => { setSelected(arch); setView("map"); setArch(null); };
+
   const total = data.projects.length;
   const active = data.projects.filter((p) => p.status === "In progress").length;
   const late = data.projects.reduce((n, p) => n + projectCounts(p).late, 0);
@@ -223,7 +249,11 @@ export default function Workbench({ onMenu }) {
         <button className="icon-btn only-narrow" type="button" aria-label="Open menu" onClick={onMenu}>
           <Icon name="menu" />
         </button>
-        {(person || (selected && view === "map")) && (
+        {archOf ? (
+          <button className="icon-btn wb-back" type="button" title="Back" aria-label={`Back to ${archOf.name}`} onClick={closeArch}>
+            <Icon name="back" />
+          </button>
+        ) : (person || (selected && view === "map")) && (
           <button className="icon-btn wb-back" type="button" title="Back"
             aria-label={person ? `Back to ${focused.name}` : "Back to all projects"}
             onClick={() => (person ? (setFocus(null), setSelected(focused.key)) : setSelected(null))}>
@@ -231,7 +261,15 @@ export default function Workbench({ onMenu }) {
           </button>
         )}
         <div className="stage-title">
-          {person ? (
+          {archOf ? (
+            <span id="stageTitle" className="wb-crumbs">
+              <button type="button" onClick={() => { setArch(null); setSelected(null); }}>Workbench</button>
+              <span aria-hidden="true">/</span>
+              <button type="button" onClick={closeArch}>{archOf.name}</button>
+              <span aria-hidden="true">/</span>
+              <span className="wb-crumbs-here">Architecture</span>
+            </span>
+          ) : person ? (
             <span id="stageTitle" className="wb-crumbs">
               <button type="button" onClick={() => setFocus(null)}>Workbench</button>
               <span aria-hidden="true">/</span>
@@ -241,7 +279,9 @@ export default function Workbench({ onMenu }) {
             </span>
           ) : <span id="stageTitle">Workbench</span>}
           <span className="stage-sub">
-            {data.loading && !total ? "Loading projects…" : (
+            {archOf ? (archOf.architecture
+              ? `${archOf.architecture.nodes.length} components · ${archOf.architecture.edges.length} connections`
+              : "No diagram yet") : data.loading && !total ? "Loading projects…" : (
               <>
                 {total} project{total === 1 ? "" : "s"} · {active} in progress
                 {late > 0 && <> · <span className="wb-late-text">{late} overdue</span></>}
@@ -249,7 +289,7 @@ export default function Workbench({ onMenu }) {
             )}
           </span>
         </div>
-        {!person && (
+        {!person && !archOf && (
           <div className="wb-seg" role="tablist" aria-label="View">
             {[["map", "Map"], ["sprints", "Sprints"]].map(([k, label]) => (
               <button key={k} type="button" role="tab" aria-selected={view === k}
@@ -269,15 +309,17 @@ export default function Workbench({ onMenu }) {
         </div>
       )}
 
-      {!person && !(data.loading && !total) && (
+      {!person && !archOf && !(data.loading && !total) && (
         <div className="wb-toolbar">
           <ProjectFilter projects={data.projects} picked={picked} onChange={setPicked} onAdd={addProject} onDelete={deleteProject} />
           <TeamStrip team={data.team} />
         </div>
       )}
 
-      <div className={`wb-body${view === "map" && opened && !person ? " has-detail" : ""}`}>
-        {!data.loading && !total ? (
+      <div className={`wb-body${view === "map" && opened && !person && !archOf ? " has-detail" : ""}`}>
+        {archOf ? (
+          <Architecture key={archOf.key} project={archOf} onSave={saveArch} onDraft={draftArch} whoName={whoName} />
+        ) : !data.loading && !total ? (
           <Empty claude={data.claude} />
         ) : person ? (
           <MemberView key={focused.key + person.id} project={focused} member={person} saving={saving === focused.key}
@@ -291,7 +333,9 @@ export default function Workbench({ onMenu }) {
               onChange={change} onRename={rename} />
             {opened && (
               <ProjectDetails key={opened.key} project={opened} saving={saving === opened.key}
-                onChange={(changes) => change(opened.key, changes)} onClose={() => setSelected(null)} />
+                onChange={(changes) => change(opened.key, changes)}
+                onRename={(name, merge) => rename(opened.key, name, merge)} onClose={() => setSelected(null)}
+                onArchitecture={() => openArch(opened.key)} />
             )}
           </>
         ) : (
@@ -692,11 +736,26 @@ function ProjectNode({ project: p, left, width, open, muted, top, height, today,
 }
 
 /* ---------------- Project details: a card floating over the map, top right ---------------- */
-function ProjectDetails({ project: p, saving, onChange, onClose }) {
+function ProjectDetails({ project: p, saving, onChange, onRename, onClose, onArchitecture }) {
   const today = todayIso();
   const [editing, setEditing] = useState(false);
   const [desc, setDesc] = useState(p.description || "");
   useEffect(() => { if (!editing) setDesc(p.description || ""); }, [p.description, editing]);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState(p.name);
+  const [clash, setClash] = useState(null); // { message, name }: that name is taken, merge into it?
+  useEffect(() => { if (!naming && !clash) setName(p.name); }, [p.name, naming, clash]);
+  const saveName = async () => {
+    const v = name.trim();
+    setNaming(false);
+    if (!v || v === p.name) { setName(p.name); return; }
+    try {
+      await onRename(v);
+    } catch (e) {
+      setClash({ message: e.message, name: v });
+    }
+  };
+  const cancelName = () => { setNaming(false); setClash(null); setName(p.name); };
 
   const members = p.members || [];
   const { done, total } = projectCounts(p, today);
@@ -715,7 +774,32 @@ function ProjectDetails({ project: p, saving, onChange, onClose }) {
       <header className="wb-detail-head">
         <div>
           <span className="wb-detail-kicker">Project details</span>
-          <h2 title={p.name}>{p.name}</h2>
+          {naming ? (
+            <input className="wb-name-input wb-detail-name-input" value={name} autoFocus maxLength={255} aria-label="Project name"
+              onChange={(e) => setName(e.target.value)} onBlur={saveName} onFocus={(e) => e.target.select()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") cancelName();
+              }} />
+          ) : (
+            <h2 className="wb-detail-name" title={p.name}>
+              <span>{p.name}</span>
+              <button type="button" className="icon-btn wb-rename-btn" aria-label={`Rename ${p.name}`} title="Rename"
+                disabled={saving} onClick={() => { setClash(null); setNaming(true); }}>
+                <Icon name="pencil" />
+              </button>
+            </h2>
+          )}
+          {clash && (
+            <div className="wb-merge wb-detail-merge" role="alertdialog" aria-label="Merge projects">
+              <p>{clash.message.replace(/^There is already a project called/, "").replace(/\.$/, "").trim()} already exists. Same project? Merge them into one.</p>
+              <span>
+                <button type="button" className="btn btn-primary btn-sm" disabled={saving}
+                  onClick={() => { const v = clash.name; setClash(null); onRename(v, true); }}>Merge</button>
+                <button type="button" className="btn btn-quiet btn-sm" onClick={cancelName}>Cancel</button>
+              </span>
+            </div>
+          )}
           <span className="wb-detail-state"><Status status={p.status} /></span>
         </div>
         <button type="button" className="icon-btn" aria-label="Close details" title="Close" onClick={onClose}>
@@ -759,6 +843,27 @@ function ProjectDetails({ project: p, saving, onChange, onClose }) {
           </div>
         ) : (
           <p className="wb-detail-desc">{p.description || <span className="wb-faint">No description yet.</span>}</p>
+        )}
+      </section>
+
+      <section className="wb-detail-sec">
+        <h3>
+          Architecture
+          {p.architecture && <button type="button" className="link" onClick={onArchitecture}>Open</button>}
+        </h3>
+        {p.architecture ? (
+          <button type="button" className="wb-arch-card" onClick={onArchitecture} aria-label={`Open ${p.name}'s architecture diagram`}>
+            <ArchThumb diagram={p.architecture} />
+            <span className="wb-arch-meta">
+              {p.architecture.nodes.length} components · {p.architecture.edges.length} connections
+              {p.architecture.flows?.length ? ` · ${p.architecture.flows.length} flow${p.architecture.flows.length === 1 ? "" : "s"}` : ""}
+            </span>
+          </button>
+        ) : (
+          <button type="button" className="wb-arch-card is-empty" onClick={onArchitecture}>
+            <span className="wb-arch-cta"><Icon name="flow" /> Draw the architecture</span>
+            <span className="wb-arch-meta">The AI drafts it from the team’s Claude Code work on this project</span>
+          </button>
         )}
       </section>
 
@@ -887,6 +992,7 @@ function Sprints({ projects, onOpen }) {
 const NODES = [
   { key: "progress", title: "In progress", empty: "Nothing in progress. Mark a deliverable In progress to see it here." },
   { key: "overdue", title: "Overdue", empty: "Nothing overdue." },
+  { key: "done", title: "Completed", empty: "Nothing completed yet. Tick a deliverable to see it here." },
 ];
 
 function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
@@ -897,6 +1003,8 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
   const today = todayIso();
   const overdue = stageOf(member, "overdue", today);
   const progress = stageOf(member, "progress", today);
+  const completed = completedOf(member);
+  const lists = { progress, overdue, done: completed };
   const tasks = member.agenda || [];
 
   useEffect(() => {
@@ -976,7 +1084,7 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
           </div>
         </section>
 
-        <div className="wb-nodes is-2">
+        <div className="wb-nodes">
           {NODES.map((n, i) => {
             const late = n.key === "overdue";
             return (
@@ -985,9 +1093,9 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
                 style={{ animationDelay: `${60 + i * 50}ms` }}>
                 <header className="wb-panel-head">
                   <h3>{n.title}</h3>
-                  <span className="wb-panel-count">{(late ? overdue : progress).length || ""}</span>
+                  <span className="wb-panel-count">{lists[n.key].length || ""}</span>
                 </header>
-                <StageList items={late ? overdue : progress} today={today} empty={n.empty} late={late} />
+                <StageList items={lists[n.key]} today={today} empty={n.empty} late={late} />
               </section>
             );
           })}
@@ -1140,12 +1248,16 @@ function StageList({ items, today, empty, late }) {
   return (
     <ul className="wb-items is-readonly">
       {items.map((i) => (
-        <li key={i.from + i.id} className="wb-item">
+        <li key={i.from + i.id} className={`wb-item${i.done ? " is-done" : ""}`}>
           {i.rank ? <span className="wb-rank">{i.rank}</span> : <span className="wb-rank is-task" aria-hidden="true">·</span>}
           <span className="wb-item-text">
             {i.text}
-            <small>{i.from === "agenda" ? "Task" : "Deliverable"}{i.due ? ` · due ${dueText(i.due, today)}` : ""}
-              {late && i.due && i.due < today ? ` · ${daysBetween(i.due, today)} day${daysBetween(i.due, today) === 1 ? "" : "s"} late` : ""}</small>
+            {i.done ? (
+              <small>{i.from === "agenda" ? "Task" : "Deliverable"}{doneOn(i) ? ` · completed ${doneOn(i) === today ? "today" : fmtDate(doneOn(i), false)}` : " · completed"}</small>
+            ) : (
+              <small>{i.from === "agenda" ? "Task" : "Deliverable"}{i.due ? ` · due ${dueText(i.due, today)}` : ""}
+                {late && i.due && i.due < today ? ` · ${daysBetween(i.due, today)} day${daysBetween(i.due, today) === 1 ? "" : "s"} late` : ""}</small>
+            )}
           </span>
         </li>
       ))}

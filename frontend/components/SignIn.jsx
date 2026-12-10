@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 
-export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Technology"];
+export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales", "Accounts"];
 
 /**
  * Sign-in in up to five steps:

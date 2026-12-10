@@ -3,13 +3,13 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { api } from "@/lib/api";
-import { formatDate, markdownToHtml } from "@/lib/utils";
+import { formatDate } from "@/lib/utils";
 import { addDays, dueText, fmtDate, mondayOf, sprintOf, todayIso } from "./Workbench";
 
 /*
  * The CEO's dashboard (CEO_EMAILS): a read-only briefing on the Tech & Automation team, from what the team keeps in
- * ArmSpace. Laid out like a report, not a board: the week's figures, the week's deliverables (overdue first), the
- * projects as a table, then each person with their latest EOD. The week (Monday to Sunday) drives the first two.
+ * ArmSpace. Laid out like a report, not a board: the week's figures, the week's sprint project by project, then the
+ * projects as a table. The week (Monday to Sunday) drives the first two; the project filter narrows all three.
  */
 
 const GROUPS = [
@@ -23,13 +23,13 @@ const STAGE_NAME = { overdue: "Overdue", progress: "In progress", done: "Deliver
 const marked = (m, stage) => (m?.deliverables || []).filter((d) => !d.done && d.stage === stage).length;
 const firstOf = (name) => (name || "").split(" ")[0];
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const longDay = (iso) => formatDate(new Date(`${iso}T12:00:00`), { weekday: "short", day: "numeric", month: "short" });
 
 export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
   const [data, setData] = useState({ loading: true, error: "" });
   const today = todayIso();
   const thisWeek = mondayOf(today);
   const [monday, setMonday] = useState(thisWeek);
+  const [pick, setPick] = useState("all"); // the project filter: "all" or a project key
 
   const load = useCallback(async () => {
     setData((d) => ({ ...d, loading: true, error: "" }));
@@ -42,14 +42,17 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const projects = data.projects || [];
+  const allProjects = data.projects || [];
   const team = data.team || [];
+  const picked = pick !== "all" && allProjects.find((p) => p.key === pick);
+  const projects = useMemo(() => (picked ? [picked] : allProjects), [picked, allProjects]);
   const week = useMemo(() => sprintOf(projects, monday, today), [projects, monday, today]);
   const current = monday === thisWeek;
   const sunday = addDays(monday, 6);
   const weekName = current ? "This week" : monday === addDays(thisWeek, -7) ? "Last week" : `Week of ${fmtDate(monday, false)}`;
   const range = `${fmtDate(monday, false)} – ${fmtDate(sunday, sunday.slice(0, 4) !== today.slice(0, 4))}`;
   const active = projects.filter((p) => p.status === "In progress").length;
+  const activeAll = allProjects.filter((p) => p.status === "In progress").length;
   const away = team.filter((m) => m.on_leave_today).length;
 
   return (
@@ -74,7 +77,7 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
             <h1>Tech &amp; Automation</h1>
             <p className="dash-lede">
               {data.loading && !data.today ? "Loading the team’s updates…" : (
-                <>{plural(team.length, "person", "people")} · {plural(active, "project")} in progress
+                <>{plural(team.length, "person", "people")} · {plural(activeAll, "project")} in progress
                   {away > 0 && <> · {away} on leave today</>}</>
               )}
             </p>
@@ -103,6 +106,17 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
 
         {data.today && (
           <>
+            {allProjects.length > 1 && (
+              <div className="dash-filter" role="group" aria-label="Filter by project">
+                <button type="button" aria-pressed={!picked} onClick={() => setPick("all")}>All projects</button>
+                {[...allProjects].sort(byStatus).map((p) => (
+                  <button key={p.key} type="button" aria-pressed={picked?.key === p.key} onClick={() => setPick(p.key)}>
+                    <span className={`dash-dot is-${STATUS_CLASS[p.status] || "planned"}`} />{p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <dl className="dash-figures" aria-label={`${weekName}, ${range}`}>
               <div><dt>Projects in progress</dt><dd>{active}<small>/{projects.length}</small></dd></div>
               <div><dt>Deliverables in progress</dt><dd>{week.progress.length}</dd></div>
@@ -112,32 +126,21 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
 
             <section className="dash-sec" aria-labelledby="dash-week">
               <header className="dash-sec-head">
-                <h2 id="dash-week">Deliverables</h2>
+                <h2 id="dash-week">Sprint</h2>
                 <span>{weekName}, {range}</span>
               </header>
-              <WeekTable week={week} today={today} current={current} />
+              <WeekTable key={pick} week={week} current={current} openFirst={Boolean(picked)} />
             </section>
 
             <section className="dash-sec" aria-labelledby="dash-projects">
               <header className="dash-sec-head">
                 <h2 id="dash-projects">Projects</h2>
-                <span>{plural(projects.length, "project")} · select one for its deliverables</span>
+                <span>{picked ? picked.name : `${plural(projects.length, "project")} · select one for its deliverables`}</span>
               </header>
-              {projects.length ? <ProjectTable projects={projects} today={today} />
+              {projects.length ? <ProjectTable key={pick} projects={projects} today={today} openFirst={Boolean(picked)} />
                 : <p className="dash-none">No projects yet.</p>}
             </section>
 
-            <section className="dash-sec" aria-labelledby="dash-team">
-              <header className="dash-sec-head">
-                <h2 id="dash-team">Team</h2>
-                <span>Workload and end-of-day reports, last two weeks</span>
-              </header>
-              {team.length ? (
-                <div className="dash-people">
-                  {team.map((m) => <Person key={m.id} person={m} projects={projects} today={today} />)}
-                </div>
-              ) : <p className="dash-none">Nobody on the team yet.</p>}
-            </section>
           </>
         )}
       </main>
@@ -145,37 +148,85 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
   );
 }
 
-/** The week's deliverables in one table, grouped: overdue first, since that's what needs a word. */
-function WeekTable({ week, today, current }) {
-  const total = GROUPS.reduce((n, g) => n + week[g.key].length, 0);
-  if (!total) return <p className="dash-none">No deliverables were in progress, overdue or delivered {current ? "this week" : "that week"}.</p>;
+/** The week's sprint, project by project: who worked on it and how many deliverables were in progress, overdue and
+ * delivered that week (overdue first). A row opens to that week's deliverables. */
+function WeekTable({ week, current, openFirst = false }) {
+  const [chosen, setOpen] = useState(openFirst ? "first" : null); // "first": the top row, until one is chosen
+  const rows = useMemo(() => {
+    const by = {};
+    for (const g of GROUPS) {
+      for (const d of week[g.key]) {
+        const r = (by[d.project.key] ||= { project: d.project, overdue: [], progress: [], done: [], people: new Map() });
+        r[g.key].push(d);
+        r.people.set(d.member.id, d.member.name);
+      }
+    }
+    return Object.values(by).sort((a, b) => b.overdue.length - a.overdue.length || b.progress.length - a.progress.length
+      || b.done.length - a.done.length || a.project.name.localeCompare(b.project.name));
+  }, [week]);
+  const open = chosen === "first" ? rows[0]?.project.key ?? null : chosen;
+  if (!rows.length) return <p className="dash-none">No deliverables were in progress, overdue or delivered {current ? "this week" : "that week"}.</p>;
   return (
-    <table className="dash-table dash-week">
-      <colgroup><col /><col className="c-who" /><col className="c-proj" /><col className="c-date" /></colgroup>
+    <table className="dash-table dash-wtable">
+      <colgroup><col /><col className="c-team" /><col className="c-n" /><col className="c-n" /><col className="c-n" /></colgroup>
       <thead>
-        <tr><th scope="col">Deliverable</th><th scope="col">Owner</th><th scope="col">Project</th><th scope="col">Date</th></tr>
+        <tr>
+          <th scope="col">Project</th><th scope="col">Team</th>
+          <th scope="col" className="num">In progress</th><th scope="col" className="num">Overdue</th><th scope="col" className="num">Delivered</th>
+        </tr>
       </thead>
-      {GROUPS.filter((g) => week[g.key].length).map((g) => (
-        <tbody key={g.key} className={`is-${g.key}`}>
-          <tr className="dash-group">
-            <th colSpan={4} scope="rowgroup"><span className="dash-dot" />{g.title}<span className="dash-n">{week[g.key].length}</span></th>
-          </tr>
-          {week[g.key].map((d) => {
-            const late = g.key !== "done" && d.due && d.due < today;
-            return (
-              <tr key={`${d.project.key}:${d.member.id}:${d.id}`}>
-                <td className="dash-what">{d.text}</td>
-                <td data-label="Owner">{firstOf(d.member.name)}</td>
-                <td data-label="Project" className="dash-muted">{d.project.name}</td>
-                <td data-label="Date" className={late ? "dash-late" : "dash-muted"}>
-                  {g.key === "done" ? (d.since ? `Delivered ${fmtDate(d.since, false)}` : "Delivered")
-                    : d.due ? `Due ${dueText(d.due, today)}` : "No due date"}
+      <tbody>
+        {rows.map((r) => {
+          const isOpen = open === r.project.key;
+          const total = r.overdue.length + r.progress.length + r.done.length;
+          return (
+            <Fragment key={r.project.key}>
+              <tr className={`dash-prow${isOpen ? " is-open" : ""}`} onClick={() => setOpen(isOpen ? null : r.project.key)}>
+                <td>
+                  <button type="button" className="dash-pname" aria-expanded={isOpen}
+                    onClick={(e) => { e.stopPropagation(); setOpen(isOpen ? null : r.project.key); }}>
+                    <i className="dash-caret" aria-hidden="true" />
+                    <span>
+                      <strong>{r.project.name}</strong>
+                      <small>
+                        <span className="dash-wbar" aria-hidden="true">
+                          {GROUPS.map((g) => r[g.key].length > 0 && <i key={g.key} className={`is-${g.key}`} style={{ flexGrow: r[g.key].length }} />)}
+                        </span>
+                        {plural(total, "deliverable")}
+                      </small>
+                    </span>
+                  </button>
                 </td>
+                <td data-label="Team" className="dash-muted">{[...r.people.values()].map(firstOf).join(", ")}</td>
+                <td data-label="In progress" className={`num${r.progress.length ? "" : " dash-muted"}`}>{r.progress.length || "—"}</td>
+                <td data-label="Overdue" className={`num${r.overdue.length ? " dash-late" : " dash-muted"}`}>{r.overdue.length || "—"}</td>
+                <td data-label="Delivered" className={`num${r.done.length ? " dash-ok" : " dash-muted"}`}>{r.done.length || "—"}</td>
               </tr>
-            );
-          })}
-        </tbody>
-      ))}
+              {isOpen && (
+                <tr className="dash-pdetail">
+                  <td colSpan={5}>
+                    <div className="dash-wgroups">
+                      {GROUPS.filter((g) => r[g.key].length).map((g) => (
+                        <div key={g.key} className={`is-${g.key}`}>
+                          <h4><span className="dash-dot" />{g.title}<span className="dash-n">{r[g.key].length}</span></h4>
+                          <ul>
+                            {r[g.key].map((d) => (
+                              <li key={`${d.member.id}:${d.id}`} className={g.key === "done" ? "is-done" : ""}>
+                                <span className="dash-what">{d.text}</span>
+                                <span className="dash-muted">{firstOf(d.member.name)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          );
+        })}
+      </tbody>
     </table>
   );
 }
@@ -185,8 +236,8 @@ const byStatus = (a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.statu
 const STATUS_CLASS = { "In progress": "progress", "On hold": "hold", Planned: "planned", Done: "done" };
 
 /** Projects as a table: status, team, delivered so far, overdue; a row opens to the deliverables by person. */
-function ProjectTable({ projects, today }) {
-  const [open, setOpen] = useState(null);
+function ProjectTable({ projects, today, openFirst = false }) {
+  const [open, setOpen] = useState(() => (openFirst ? projects[0]?.key ?? null : null));
   return (
     <table className="dash-table dash-ptable">
       <colgroup><col /><col className="c-status" /><col className="c-team" /><col className="c-bar" /><col className="c-late" /></colgroup>
@@ -263,59 +314,5 @@ function ProjectTable({ projects, today }) {
         })}
       </tbody>
     </table>
-  );
-}
-
-/** One person: their workload on the left, their EOD (stepping back through the last two weeks) on the right. */
-function Person({ person: m, projects, today }) {
-  const eods = m.eods || [];
-  const [i, setI] = useState(0);
-  const [full, setFull] = useState(false);
-  const on = projects.filter((p) => (p.members || []).some((x) => x.id === m.id));
-  const mine = on.map((p) => p.members.find((x) => x.id === m.id));
-  const progress = mine.reduce((n, x) => n + marked(x, "progress"), 0);
-  const late = mine.reduce((n, x) => n + marked(x, "overdue"), 0);
-  const eod = eods[i];
-  const html = useMemo(() => (eod ? markdownToHtml(eod.summary) : ""), [eod]);
-  const daysAgo = eods[0] ? Math.round((new Date(`${today}T12:00:00`) - new Date(`${eods[0].date}T12:00:00`)) / 864e5) : null;
-  const go = (n) => { setI(n); setFull(false); };
-
-  return (
-    <article className="dash-person">
-      <div className="dash-person-side">
-        <h3>{m.name}</h3>
-        {m.on_leave_today ? <p className="dash-leave">On leave today</p>
-          : m.leave_this_week?.length ? <p className="dash-leave">Leave {m.leave_this_week.map((d) => fmtDate(d, false)).join(", ")}</p> : null}
-        <dl className="dash-facts">
-          <div><dt>Projects</dt><dd>{on.length ? on.map((p) => p.name).join(", ") : "—"}</dd></div>
-          <div><dt>In progress</dt><dd>{progress}</dd></div>
-          <div><dt>Overdue</dt><dd className={late ? "dash-late" : ""}>{late}</dd></div>
-          <div><dt>Claude Code</dt><dd>{m.connected ? `${plural(m.sessions_week ?? 0, "session")} this week` : <span className="dash-muted">Not connected</span>}</dd></div>
-        </dl>
-      </div>
-
-      <div className="dash-eod">
-        <div className="dash-eod-head">
-          <h4>End-of-day report{eod && <span> · {longDay(eod.date)}</span>}</h4>
-          {eods.length > 1 && (
-            <div className="dash-eod-step">
-              <button type="button" className="icon-btn" aria-label="Earlier EOD" disabled={i >= eods.length - 1} onClick={() => go(i + 1)}>
-                <Icon name="back" />
-              </button>
-              <button type="button" className="icon-btn dash-next" aria-label="Later EOD" disabled={i === 0} onClick={() => go(i - 1)}>
-                <Icon name="back" />
-              </button>
-            </div>
-          )}
-        </div>
-        {eod ? (
-          <>
-            {i === 0 && daysAgo > 1 && <p className="dash-stale">Latest report is {daysAgo} days old.</p>}
-            <div className={`dash-eod-body prose${full ? " is-full" : ""}`} dangerouslySetInnerHTML={{ __html: html }} />
-            <button type="button" className="link dash-more" onClick={() => setFull((f) => !f)}>{full ? "Show less" : "Read in full"}</button>
-          </>
-        ) : <p className="dash-none">No end-of-day report in the last two weeks.</p>}
-      </div>
-    </article>
   );
 }

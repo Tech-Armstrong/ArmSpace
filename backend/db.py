@@ -46,7 +46,7 @@ import netfix  # noqa: E402,F401 - IPv4 first: broken IPv6 made every D1 call ha
 metadata = MetaData()
 
 # Roles people pick at sign-in. Used later to tailor the assistant per role.
-ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales"]
+ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales", "Accounts"]
 # SQL Server's VARCHAR can't hold non-Latin text with the default collation, so text columns are NVARCHAR there.
 LongText = Text().with_variant(MEDIUMTEXT(), "mysql").with_variant(mssql.NVARCHAR(None), "mssql")  # NVARCHAR(MAX)
 UText = Text().with_variant(mssql.NVARCHAR(None), "mssql")  # Text, Unicode on SQL Server
@@ -264,6 +264,7 @@ workbench_projects = Table(
     Column("deliverables", Text),  # JSON {member: [{id, text, due, done}]}
     Column("hidden_at", DateTime),  # deleted in the Workbench: hidden until someone works on it again
     Column("merged_into", String(255)),  # another name for that project (renamed or merged): its work goes there
+    Column("architecture", LongText),  # JSON {summary, nodes, edges, flows, ...}: the project's architecture diagram
     Column("updated_by", Email),
     Column("updated_at", DateTime, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
@@ -381,16 +382,17 @@ def _connect_with_retry(dialect, conn_rec, cargs, cparams):
 # Columns added after the first release: create_all doesn't add columns to existing tables, so do it here.
 # (table, column); the type comes from the table definition above, written in the database's own dialect.
 NEW_COLUMNS = [
-    ("users", "role", "VARCHAR(64) NULL"),
-    ("users", "has_manager", "BOOLEAN NULL"),
-    ("users", "manager_email", "VARCHAR(320) NULL"),
-    ("users", "display_name", "VARCHAR(255) NULL"),
-    ("claude_projects", "description", "TEXT NULL"),
-    ("workbench_projects", "description", "TEXT NULL"),
-    ("workbench_projects", "agenda", "TEXT NULL"),
-    ("workbench_projects", "deliverables", "TEXT NULL"),
-    ("workbench_projects", "hidden_at", "DATETIME NULL"),
-    ("workbench_projects", "merged_into", "VARCHAR(255) NULL"),
+    ("users", "role"),
+    ("users", "has_manager"),
+    ("users", "manager_email"),
+    ("users", "display_name"),
+    ("claude_projects", "description"),
+    ("workbench_projects", "description"),
+    ("workbench_projects", "agenda"),
+    ("workbench_projects", "deliverables"),
+    ("workbench_projects", "hidden_at"),
+    ("workbench_projects", "merged_into"),
+    ("workbench_projects", "architecture"),
 ]
 
 

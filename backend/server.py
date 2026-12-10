@@ -711,6 +711,27 @@ async def workbench_delete(key: str, request: Request):
         raise HTTPException(404, str(e)) from None
 
 
+@app.post("/api/workbench/architecture/{key:path}")
+async def workbench_architecture(key: str, request: Request):
+    """Draw a project's architecture diagram with the AI: {instruction?, current?}. Not saved: the page saves it."""
+    user_id = await _tech_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Expected a JSON object.")
+    try:
+        return await run_in_threadpool(workbench.draft_architecture, key, body)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:  # noqa: BLE001 - the model or its connection
+        print(f"Architecture draft for {key} failed: {type(e).__name__}: {e}")
+        raise HTTPException(502, f"The AI couldn't draw it just now ({type(e).__name__}). Try again.") from None
+
+
 @app.patch("/api/workbench/projects/{key:path}")
 async def workbench_update(key: str, request: Request):
     user_id = await _tech_user(request)

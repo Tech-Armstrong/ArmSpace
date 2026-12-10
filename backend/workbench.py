@@ -1,7 +1,7 @@
 """Workbench: the Tech & Automation team's shared project board, built from everyone's Claude Code projects.
 
-Who is on the team: everyone whose role is Tech & Automation, plus the emails in WORKBENCH_TEAM (.env, comma
-separated) for people with another role. Each of them connects their own Claude Code (Workbench or EOD rail ->
+Who is on the team: everyone whose role is Tech & Automation, plus the emails in WORKBENCH_TEAM and TECH_TEAM_EMAILS
+(.env, comma separated) whatever role their account has. Each of them connects their own Claude Code (Workbench or EOD rail ->
 Claude Code -> Connect), and the uploader (armspace_claude_sync.py, version 2+) sends their project list with every
 sync: folder, project name, first and last activity, number of sessions. It sends only names, dates and a short description from the README, nothing
 from inside the sessions. Each person's list is kept in `claude_projects`.
@@ -15,7 +15,8 @@ someone renames one project to the other's name and merges them: the old name is
 - description: from the project's README (sent by the uploader), unless someone writes one;
 - per team member: their agenda (a to-do list) and deliverables (with due dates) on it, kept in the Workbench;
 - members: every team member, with their first and last activity on it.
-Choices made in the Workbench (name, status, start date) are shared by the whole team (`workbench_projects`).
+Choices made in the Workbench (name, status, start date) are shared by the whole team (`workbench_projects`), and so
+is each project's architecture diagram (see architecture.py).
 Projects seen only in uploaded sessions (people on uploader version 1) are shown too.
 
 Backend commands:
@@ -32,6 +33,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import or_, select, update
 
+import architecture
 import db
 from datetime_tools import TZ
 
@@ -117,7 +119,7 @@ def _combined(target, source) -> dict:
             have = {i.get("id") for i in a.get(member, [])}
             a[member] = a.get(member, []) + [i for i in items if i.get("id") not in have]
         values[field] = json.dumps(a, ensure_ascii=False)
-    for field in ("status", "start_date", "description"):
+    for field in ("status", "start_date", "description", "architecture"):
         if getattr(target, field, None) is None and getattr(source, field, None) is not None:
             values[field] = getattr(source, field)
     return values
@@ -125,7 +127,10 @@ def _combined(target, source) -> dict:
 
 # ---------- team ----------
 def _extra_members() -> list[str]:
-    return [e.strip().lower() for e in os.getenv("WORKBENCH_TEAM", "").split(",") if e.strip()]
+    """WORKBENCH_TEAM plus TECH_TEAM_EMAILS: on the team whatever role their account has."""
+    from auth import team_emails
+    listed = [e.strip().lower() for e in os.getenv("WORKBENCH_TEAM", "").split(",") if e.strip()]
+    return list(dict.fromkeys(listed + [e.lower() for e in team_emails()]))
 
 
 def _name_for(user_id: str, display_name: str | None) -> str:
@@ -282,6 +287,7 @@ def board(viewer: str | None = None) -> dict:
             "description": (choice.description if choice and choice.description else None) or e["desc"] or "",
             "description_set": bool(choice and choice.description),
             "manual": manual,
+            "architecture": architecture.load(choice.architecture if choice else None),
             "members": [{
                 "id": t["id"], "name": t["name"], "connected": t["id"] in connected,
                 "sessions": mem[t["id"]]["sessions"] if t["id"] in mem else 0,
@@ -443,6 +449,11 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
         values["display_name"] = new_name
     if "description" in changes:  # empty: back to the one from the README
         values["description"] = str(changes["description"] or "").strip()[:4000] or None
+    if "architecture" in changes:  # None or no nodes: the diagram is cleared
+        diagram = architecture.clean(changes["architecture"])
+        if diagram:
+            diagram.update(updated_by=user_id, updated_at=_iso_z(db.utcnow()))
+        values["architecture"] = json.dumps(diagram, ensure_ascii=False) if diagram else None
     lists = {f: _clean_items(changes[f], with_due=True) for f in ("agenda", "deliverables") if f in changes}
     member = str(changes.get("member") or "").strip().lower()
     if lists and member not in {m["id"] for m in team()}:
@@ -483,6 +494,23 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
         else:
             c.execute(w.insert().values(key=key, **values))
     return next(p for p in board(user_id)["projects"] if p["key"] == key)
+
+
+def draft_architecture(key: str, body: dict) -> dict:
+    """An architecture diagram drawn by the AI from the team's Claude Code work on the project (not saved: the page
+    shows it and saves it). body: {instruction?, current?}: with them, the current diagram changed as asked."""
+    aliases = _aliases()
+    key = _resolve(_key(key), aliases)
+    project = next((p for p in board()["projects"] if p["key"] == key), None)
+    if project is None:
+        raise LookupError("No such project.")
+    ids = [m["id"] for m in team()]
+    s = db.claude_sessions
+    with db.engine().connect() as c:
+        rows = c.execute(select(s.c.project, s.c.title, s.c.events).where(s.c.user_id.in_(ids))
+                         .order_by(s.c.last_at.desc())).all() if ids else []
+    mine = [r for r in rows if r.project and _resolve(_key(r.project), aliases) == key]
+    return architecture.draft(project, mine, str(body.get("instruction") or ""), body.get("current"))
 
 
 def _merge(user_id: str, source: str, target: str, name: str) -> dict:
