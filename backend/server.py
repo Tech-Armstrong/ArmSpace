@@ -1018,7 +1018,7 @@ async def save_notes(body: NotesIn, request: Request):
         parts.append(f"\n## To-dos\n\n{lines}\n")
     if body.notes.strip():
         parts.append(f"\n## My notes\n\n{body.notes.strip()}\n")
-    OUTPUT_DIR.mkdir(exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in title.lower())[:40].strip("-") or "notes"
     path = OUTPUT_DIR / f"notes-{now:%Y%m%d-%H%M%S}-{safe}.md"
     path.write_text("".join(parts), encoding="utf-8")  # notes are kept as files only (no database table)

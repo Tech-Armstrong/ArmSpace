@@ -2,6 +2,7 @@
 
     python chat.py <user_id>
 """
+import os
 import sys
 import uuid
 from datetime import datetime
@@ -23,7 +24,7 @@ def ask(request: dict) -> dict:
     return {"type": "reject", "message": feedback or "The user declined this action. Do not retry it."}
 
 
-OUTPUT_DIR = Path(__file__).parent / "outputs"
+OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", Path(__file__).parent / "outputs"))  # chat transcripts and saved notes
 
 
 def new_transcript(user_id: str) -> Path:

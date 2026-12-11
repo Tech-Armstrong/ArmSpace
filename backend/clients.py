@@ -26,6 +26,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import upcoming
 
-FOLDER = Path(__file__).resolve().parent / "data" / "clients"
+FOLDER = Path(os.getenv("CLIENTS_DIR", Path(__file__).resolve().parent / "data" / "clients"))
 ALLOWED = {".xlsx", ".csv", ".pdf"}
 MAX_BYTES = 15 * 1024 * 1024
 PAST_DAYS = 30

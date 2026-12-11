@@ -1,6 +1,9 @@
-# Docs for the Azure Web Apps Deploy action: https://github.com/Azure/webapps-deploy
-# More GitHub Actions for Azure: https://github.com/Azure/actions
-# More info on Python, GitHub Actions, and Azure App Service: https://aka.ms/python-webapps-actions
+# Builds ArmSpace and deploys it to the Azure Web App "armspace" on every push to main.
+# The package keeps the repo layout that server.py expects (backend/ next to frontend/out) and puts
+# requirements.txt at its root, so App Service's build (SCM_DO_BUILD_DURING_DEPLOYMENT=true) installs the packages.
+# Startup command (App Service -> Configuration -> General settings):
+#   python -m uvicorn server:app --app-dir backend --host 0.0.0.0 --port 8000
+# Docs: https://github.com/Azure/webapps-deploy
 
 name: Build and deploy Python app to Azure Web App - armspace
 
@@ -19,33 +22,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the web app (static export to frontend/out)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
       - name: Set up Python version
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
 
-      # 🛠️ Local Build Section (Optional)
-      # The following section in your workflow is designed to catch build issues early on the client side, before deployment. This can be helpful for debugging and validation. However, if this step significantly increases deployment time and early detection is not critical for your workflow, you may remove this section to streamline the deployment process.
-      - name: Create and Start virtual environment and Install dependencies
+      # Catches dependency problems here instead of on App Service. The packages themselves are installed again by
+      # App Service's build, so this virtual environment is not part of the package.
+      - name: Check the Python dependencies install
         run: |
           python -m venv antenv
           source antenv/bin/activate
-          pip install -r requirements.txt
-                
-      # By default, when you enable GitHub CI/CD integration through the Azure portal, the platform automatically sets the SCM_DO_BUILD_DURING_DEPLOYMENT application setting to true. This triggers the use of Oryx, a build engine that handles application compilation and dependency installation (e.g., pip install) directly on the platform during deployment. Hence, we exclude the antenv virtual environment directory from the deployment artifact to reduce the payload size. 
+          pip install -r backend/requirements.txt
+
+      - name: Assemble the deployment package
+        run: |
+          mkdir -p package/frontend
+          cp -r backend package/backend
+          cp -r frontend/out package/frontend/out
+          cp backend/requirements.txt package/requirements.txt
+          find package -name '__pycache__' -type d -prune -exec rm -rf {} +
+          rm -f package/backend/.env
+
       - name: Upload artifact for deployment jobs
         uses: actions/upload-artifact@v4
         with:
           name: python-app
-          path: |
-            .
-            !antenv/
-
-      # 🚫 Opting Out of Oryx Build
-      # If you prefer to disable the Oryx build process during deployment, follow these steps:
-      # 1. Remove the SCM_DO_BUILD_DURING_DEPLOYMENT app setting from your Azure App Service Environment variables.
-      # 2. Refer to sample workflows for alternative deployment strategies: https://github.com/Azure/actions-workflow-samples/tree/master/AppService
-      
+          path: package/
+          include-hidden-files: true
 
   deploy:
     runs-on: ubuntu-latest
@@ -59,7 +76,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: python-app
-      
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
@@ -73,4 +90,3 @@ jobs:
         with:
           app-name: 'armspace'
           slot-name: 'Production'
-          
