@@ -49,7 +49,7 @@ Fill in `backend/.env`:
 - `COMPOSIO_API_KEY`: from https://platform.composio.dev, under Settings -> API Keys
 - `AZURE_OPENAI_*` and `OPENAI_API_VERSION`: your Azure OpenAI resource and deployment. If your endpoint ends in `/openai/v1`, the API version is ignored.
 - `COMPOSIO_TOOLKITS`: the apps the agent may use, comma-separated (default `gmail,googledrive`)
-- `COMPOSIO_RM_TOOLKITS`: extra optional apps for Relationship Managers only (default `googlecalendar`; empty turns it off)
+- `COMPOSIO_RM_TOOLKITS`: extra optional apps for Relationship Managers only (default `googlecalendar,googletasks`; empty turns it off)
 
 ## 1. Use the web app (easiest)
 The UI is Next.js with plain JavaScript and needs Node.js 20.9 or newer. Build it once, and again after you change anything in `frontend/`:

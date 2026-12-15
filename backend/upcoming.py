@@ -507,6 +507,154 @@ def calendar_events(user_id: str) -> list[dict] | None:
     return calendar_list(user_id, now - timedelta(hours=12), now + timedelta(days=DAYS))
 
 
+# ---------- the Client Tracker: Google Calendar and Google Tasks (RM role apps) ----------
+TASKS = "googletasks"
+TRACKER_DAYS = 30        # today and the next 30 days
+TASKS_OVERDUE_DAYS = 60  # open tasks due this long ago still show (as overdue)
+# A calendar entry is a meeting when it has other people or a video link, or its title says so; anything else
+# (a block such as "Send Ravi the SIP form", "Pay insurance") is a reminder.
+MEETING_WORDS = re.compile(r"\b(meet(ing)?s?|call|review|catch[\s-]?up|discuss(ion)?|sync|demo|interview|session|"
+                           r"consult(ation)?|visit|lunch|dinner|coffee|appointment|presentation|onboarding)\b", re.I)
+_tracker_cache: dict[str, tuple[float, dict]] = {}
+_tracker_lock = threading.Lock()
+
+
+def _is_meeting(e: dict) -> bool:
+    return bool(e.get("people") or e.get("link") or MEETING_WORDS.search(e.get("title") or ""))
+
+
+def _tracker_event(e: dict) -> dict:
+    """One calendar_list event as the Client Tracker shows it (dates and times in IST)."""
+    start, end = e["start"].astimezone(TZ), e["end"].astimezone(TZ) if e.get("end") else None
+    return {
+        "id": e["calendar_id"],
+        "title": e["title"],
+        "date": start.date().isoformat(),
+        "time": "" if e["all_day"] else start.strftime("%H:%M"),
+        "end_time": "" if e["all_day"] or not end else end.strftime("%H:%M"),
+        "all_day": e["all_day"],
+        "link": e["link"],
+        "people": e["people"][:20],
+        "location": (e.get("location") or "")[:300],
+        "notes": (e.get("description") or "")[:500],
+    }
+
+
+def tasks_call(user_id: str, slug: str, args: dict):
+    """Run one Google Tasks tool on this user's own confirmed connection. None when Tasks isn't theirs or isn't
+    connected; raises when Google answers with an error."""
+    from auth import verified_accounts
+    from composio_setup import client, user_toolkits
+
+    account = verified_accounts(user_id).get(TASKS)
+    if not account or TASKS not in user_toolkits(user_id):
+        return None
+    res = client().tools.execute(slug, args, user_id=user_id, connected_account_id=account,
+                                 dangerously_skip_version_check=True)
+    data = res if isinstance(res, dict) else getattr(res, "__dict__", {})
+    if data.get("successful") is False:
+        raise RuntimeError(str(data.get("error") or "Google Tasks didn't answer"))
+    return data.get("data") or {}
+
+
+def _task_items(value, out: list) -> list:
+    """Every task-like dict ({title, due or status}) wherever the answer nests them."""
+    if isinstance(value, dict):
+        if value.get("title") is not None and ("due" in value or "status" in value or value.get("kind") == "tasks#task"):
+            out.append(value)
+            return out
+        for v in value.values():
+            _task_items(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _task_items(v, out)
+    return out
+
+
+def tasks_list(user_id: str, lo: datetime, hi: datetime) -> list[dict] | None:
+    """Open Google Tasks due in [lo, hi), as [{id, title, date, notes, list}]. None when Tasks isn't connected."""
+    data = tasks_call(user_id, "GOOGLETASKS_LIST_ALL_TASKS", {
+        "dueMin": lo.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "dueMax": hi.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "showCompleted": False, "showHidden": False})
+    if data is None:
+        return None
+    out, seen = [], set()
+    for t in _task_items(data, []):
+        if t.get("status") == "completed" or t.get("deleted") or not t.get("due") or t.get("id") in seen:
+            continue
+        seen.add(t.get("id"))
+        # Google keeps only the date of a task's due time (as midnight UTC)
+        out.append({"id": t.get("id"), "title": (t.get("title") or "(no title)").strip(), "date": str(t["due"])[:10],
+                    "notes": (t.get("notes") or "")[:500], "list": t.get("tasklist_title") or t.get("list_title") or ""})
+    return out
+
+
+def tasks_completed(user_id: str, lo: datetime, hi: datetime) -> list[dict] | None:
+    """Google Tasks the user completed in [lo, hi), as [{title, notes, completed}] (completed: HH:MM IST).
+    None when Google Tasks isn't connected."""
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    data = tasks_call(user_id, "GOOGLETASKS_LIST_ALL_TASKS", {
+        "completedMin": lo.astimezone(timezone.utc).strftime(fmt),
+        "completedMax": hi.astimezone(timezone.utc).strftime(fmt),
+        "showCompleted": True, "showHidden": True})
+    if data is None:
+        return None
+    out, seen = [], set()
+    for t in _task_items(data, []):
+        done = _parse_when(t.get("completed")) if t.get("completed") else None
+        if t.get("status") != "completed" or t.get("deleted") or not done or t.get("id") in seen:
+            continue
+        if not (lo <= done < hi):
+            continue
+        seen.add(t.get("id"))
+        out.append({"title": (t.get("title") or "").strip(), "notes": (t.get("notes") or "")[:500],
+                    "completed": done.astimezone(TZ).strftime("%H:%M")})
+    return out
+
+
+def tracker_calendar(user_id: str, refresh: bool = False) -> dict:
+    """The Client Tracker's view of the RM's Google Calendar and Google Tasks:
+    {calendar: {connected, error?}, tasks: {connected, error?},
+     meetings: [calendar events with people, a video link or a meeting-like title],
+     reminders: [other calendar events + open tasks: {id, source: calendar|task, title, date, time, notes}]}
+    for today and the next TRACKER_DAYS days (plus overdue open tasks). Cached for CACHE_SECONDS."""
+    with _tracker_lock:
+        hit = _tracker_cache.get(user_id)
+    if hit and not refresh and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    lo = _now().replace(hour=0, minute=0, second=0, microsecond=0)
+    hi = lo + timedelta(days=TRACKER_DAYS + 1)
+    out = {"calendar": {"connected": False}, "tasks": {"connected": False}, "meetings": [], "reminders": []}
+    try:
+        events = calendar_list(user_id, lo, hi)
+        if events is not None:
+            out["calendar"]["connected"] = True
+            for e in events:
+                if not e.get("calendar_id"):
+                    continue
+                row = _tracker_event(e)
+                if _is_meeting(e):
+                    out["meetings"].append(row)
+                else:
+                    out["reminders"].append({"id": row["id"], "source": "calendar", "title": row["title"],
+                                             "date": row["date"], "time": row["time"], "notes": row["notes"]})
+    except Exception:  # noqa: BLE001 - shown on the page, never breaks the tracker
+        out["calendar"] = {"connected": True, "error": "Couldn’t read Google Calendar. Try Refresh in a minute."}
+    try:
+        tasks = tasks_list(user_id, lo - timedelta(days=TASKS_OVERDUE_DAYS), hi)
+        if tasks is not None:
+            out["tasks"]["connected"] = True
+            out["reminders"] += [{**t, "source": "task", "time": ""} for t in tasks]
+    except Exception:  # noqa: BLE001
+        out["tasks"] = {"connected": True, "error": "Couldn’t read Google Tasks. Try Refresh in a minute."}
+    out["reminders"].sort(key=lambda r: (r["date"], r["time"] or "99"))
+    if "error" not in out["calendar"] and "error" not in out["tasks"]:
+        with _tracker_lock:
+            _tracker_cache[user_id] = (time.time(), out)
+    return out
+
+
 def has_calendar(user_id: str) -> bool:
     from composio_setup import user_toolkits
 

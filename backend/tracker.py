@@ -51,6 +51,54 @@ def get(user_id: str) -> dict:
     return {"data": json.loads(row.data), "rev": row.rev, "updated_at": row.updated_at.isoformat() + "Z"}
 
 
+def _local_day(stamp) -> str:
+    """An ISO time the page saved (UTC, e.g. closedAt) as the IST date, "" if there is none."""
+    from datetime_tools import TZ
+
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(TZ).date().isoformat()
+    except ValueError:
+        return ""
+
+
+def day_activity(user_id: str, first: str, last: str) -> dict:
+    """What the RM did in their Client Tracker between two dates (YYYY-MM-DD, both included), for the EOD:
+    {items: [{kind, client, ...}], calendar: {calendarId: tracker meeting}}.
+    items: conversations logged, meetings marked done, reminders marked done (not the ones the page closed because
+    Google said so: those come from Google itself), references recorded, portfolio reviews done.
+    calendar: tracker meetings made from Google Calendar entries, so the EOD can join them to the calendar meeting
+    (and leave out a meeting cancelled here)."""
+    data = get(user_id)["data"]
+    on = lambda d: bool(d) and first <= str(d)[:10] <= last  # noqa: E731
+    items = []
+    for r in data.get("interactions") or []:
+        if on(r.get("date")):
+            items.append({"kind": "conversation logged", "client": r.get("client"), "date": r.get("date"),
+                          "mode": r.get("mode"), "outcome": r.get("outcome"), "discussed": r.get("discussion"),
+                          "next_step": r.get("nextStep"), "follow_up_date": r.get("followUp")})
+    calendar = {}
+    for m in data.get("meetings") or []:
+        if m.get("calendarId"):
+            calendar[m["calendarId"]] = {k: m.get(k) for k in ("client", "type", "mode", "agenda", "status")}
+        if (m.get("status") or "Scheduled") == "Done" and on(m.get("date")):
+            items.append({"kind": "meeting done", "client": m.get("client"), "date": m.get("date"),
+                          "time": m.get("time"), "type": m.get("type"), "mode": m.get("mode"),
+                          "agenda": m.get("agenda"), "calendar_id": m.get("calendarId")})
+    for r in data.get("reminders") or []:
+        if (r.get("status") == "Done" and on(_local_day(r.get("closedAt")))
+                and r.get("note") != "Done or removed in Google"):
+            items.append({"kind": "reminder done", "client": r.get("client"), "task": r.get("task"),
+                          "source": r.get("source") or "Client Tracker"})
+    for r in data.get("references") or []:
+        if on(r.get("date")):
+            items.append({"kind": "reference recorded", "client": r.get("client"), "referred": r.get("referredName"),
+                          "status": r.get("status"), "count": r.get("count"), "note": r.get("note")})
+    for r in data.get("details") or []:
+        if on(r.get("lastReview")):
+            items.append({"kind": "portfolio review done", "client": r.get("client")})
+    return {"items": [{k: v for k, v in i.items() if v not in (None, "")} for i in items], "calendar": calendar}
+
+
 def put(user_id: str, data, rev: int | None) -> dict:
     """Save the whole document. `rev` = the rev the page loaded (None = overwrite, used by the import command)."""
     data = _clean(data)

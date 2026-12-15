@@ -155,6 +155,108 @@
 })();
 
 // ---------------------------------------------------------------------------------------------------------------
+// Google Calendar and Google Tasks (Relationship Managers' role apps, connected under "Connected apps" in ArmSpace).
+// GET /api/tracker/calendar sorts them: calendar entries with people, a video link or a meeting-like title are
+// meetings; other calendar entries and open tasks are reminders. Each load adds the new ones to the tracker by
+// itself (a tracker meeting with calendarId, a tracker reminder with googleId), matched to a client where the name
+// fits, and keeps them in step: moved in Calendar -> moved here; gone from Calendar -> Cancelled; a task completed
+// in Google -> Done. What the RM changes here (client, type, agenda, status) is never overwritten.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash) return;
+  var G = window.ASgoogle = { status: 'loading', data: null, loadedAt: 0 };
+  var busy = false;
+  G.load = function (refresh) {
+    if (busy) return;
+    busy = true;
+    fetch('/api/tracker/calendar' + (refresh ? '?refresh=1' : ''), { cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (d) { G.status = 'ok'; G.data = d; return G.sync(d); })
+      .catch(function () { G.status = 'error'; })
+      .then(function () { busy = false; G.loadedAt = Date.now(); dash.draw('meetings'); dash.draw('reminders'); });
+  };
+  // The tracker client a Google entry is about: a client whose full name is in its title or its people's names.
+  G.client = function (text) {
+    var c = dash.data('clients');
+    var names = (c.status === 'ok' && c.data ? c.data : []).map(function (r) { return r.client; }).filter(Boolean)
+      .sort(function (a, b) { return b.length - a.length; });
+    var t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
+    return names.find(function (n) {
+      var k = n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      return k.length > 2 && t.indexOf(' ' + k + ' ') >= 0;
+    }) || '';
+  };
+  function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  G.sync = async function (d) {
+    var res = await Promise.all([claude.use('db'), claude.use('user')]);
+    var db = res[0], base = 'data/users/' + (await res[1].id()) + '/advisor/';
+    var now = new Date(), today = iso(now);
+    var end = new Date(now); end.setDate(end.getDate() + 30);
+    var horizon = iso(end);  // what the feed covers: today .. +30 days (tasks: overdue too)
+    var stamp = new Date().toISOString();
+    var cal = d.calendar || {}, tk = d.tasks || {};
+
+    if (cal.connected && !cal.error) {
+      var meetings = (dash.data('meetings').data || []).slice();
+      var byCal = {};
+      meetings.forEach(function (m) { if (m.calendarId) byCal[m.calendarId] = m; });
+      var seen = {};
+      for (var g of d.meetings || []) {
+        seen[g.id] = true;
+        var m = byCal[g.id];
+        var mode = g.link ? 'Online (Google Meet)' : /\bcall\b|phone/i.test(g.title) ? 'Phone call' : 'In person';
+        if (!m) {
+          await db.collection(base + 'meetings').add({
+            client: G.client(g.title + ' ' + (g.people || []).join(' ')) || g.title, date: g.date, time: g.time,
+            type: /review/i.test(g.title) ? 'Portfolio review' : 'Follow-up', mode: mode,
+            agenda: [g.title, (g.people || []).map(function (p) { return p.replace(/\s*<.*>$/, ''); }).join(', '), g.location].filter(Boolean).join(' · '),
+            status: 'Scheduled', calendarId: g.id, source: 'Google Calendar', createdAt: stamp });
+        } else if ((m.status || 'Scheduled') === 'Scheduled' && (m.date !== g.date || (m.time || '') !== (g.time || ''))) {
+          await db.doc(base + 'meetings/' + m.id).update({ date: g.date, time: g.time, updatedAt: stamp });  // moved in Calendar
+        }
+      }
+      for (var id in byCal) {  // deleted in Google Calendar (or declined): cancel the upcoming copy
+        var x = byCal[id];
+        if (!seen[id] && (x.status || 'Scheduled') === 'Scheduled' && x.date >= today && x.date <= horizon)
+          await db.doc(base + 'meetings/' + x.id).update({ status: 'Cancelled', closedAt: stamp, note: 'Removed from Google Calendar' });
+      }
+    }
+
+    var gone = {};  // which sources answered, so a missing entry really means it's gone
+    if (cal.connected && !cal.error) gone.Calendar = true;
+    if (tk.connected && !tk.error) gone['Google Task'] = true;
+    var reminders = (dash.data('reminders').data || []).slice();
+    var byG = {};
+    reminders.forEach(function (r) { if (r.googleId) byG[r.googleId] = r; });
+    var have = {};
+    for (var r of d.reminders || []) {
+      var src = r.source === 'task' ? 'Google Task' : 'Calendar';
+      if (!gone[src]) continue;
+      have[r.id] = true;
+      var mine = byG[r.id];
+      var task = r.title + (r.time ? ' (' + r.time + ')' : '');
+      if (!mine) {
+        await db.collection(base + 'reminders').add({ client: G.client(r.title + ' ' + (r.notes || '')), date: r.date, task: task,
+          status: 'Open', googleId: r.id, source: src, createdAt: stamp });
+      } else if ((mine.status || 'Open') === 'Open' && mine.date !== r.date) {
+        await db.doc(base + 'reminders/' + mine.id).update({ date: r.date, updatedAt: stamp });
+      }
+    }
+    for (var gid in byG) {
+      var y = byG[gid];
+      if (have[gid] || (y.status || 'Open') !== 'Open' || !gone[y.source]) continue;
+      // a task gone from the open list was completed (or deleted); a calendar entry only counts as gone while upcoming
+      if (y.source === 'Google Task' || (y.date >= today && y.date <= horizon))
+        await db.doc(base + 'reminders/' + y.id).update({ status: 'Done', closedAt: stamp, note: 'Done or removed in Google' });
+    }
+  };
+  setTimeout(function () { G.load(false); }, 0);
+  document.addEventListener('visibilitychange', function () {  // back to the tab: pick up new calendar entries
+    if (document.visibilityState === 'visible' && Date.now() - G.loadedAt > 60000) G.load(true);
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
 // Meetings: add, edit, delete, and Upcoming / Completed / Cancelled views.
 // Replaces only how the "Meetings & agenda" list is drawn. Every change goes through the tracker's own database API
 // (claude.use('db')), so it is saved to the account and every count and list updates by itself. Mark done still uses
@@ -238,6 +340,7 @@
       var msg = form.querySelector('.as-form-msg');
       var row = { client: f('client').value.trim(), date: f('date').value, time: f('time').value, type: f('type').value,
                   mode: f('mode').value, agenda: f('agenda').value.trim() };
+      if (m.calendarId) row.calendarId = m.calendarId;  // made from a Google Calendar entry: that copy hides now
       if (!row.client) { msg.textContent = 'Enter the client.'; f('client').focus(); return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) { msg.textContent = 'Pick a date.'; f('date').focus(); return; }
       e.target.disabled = true;
@@ -285,6 +388,12 @@
       (s === 'Done' ? groups.done : s === 'Cancelled' ? groups.cancelled : groups.upcoming).push(m);
     });
     var key = function (m) { return (m.date || '') + ' ' + (m.time || ''); };
+    var G = window.ASgoogle, gnote = '';
+    if (G && G.status === 'ok' && G.data) {
+      var cal = G.data.calendar || {};
+      if (!cal.connected) gnote = 'Connect Google Calendar in ArmSpace (Meetings or EOD → Connected apps) to see your calendar meetings here.';
+      else if (cal.error) gnote = cal.error;
+    } else if (G && G.status === 'error') gnote = 'Couldn’t read Google Calendar. It will try again when you come back to this tab.';
     groups.upcoming.sort(function (a, b) { return key(a).localeCompare(key(b)); });
     groups.done.sort(function (a, b) { return key(b).localeCompare(key(a)); });
     groups.cancelled.sort(function (a, b) { return key(b).localeCompare(key(a)); });
@@ -298,6 +407,7 @@
     drawForm(meetings);
 
     target.replaceChildren();
+    if (gnote && view === 'upcoming') target.appendChild(el('li', 'as-gnote', gnote));
     var rows = groups[view];
     if (!rows.length) {
       var empty = el('li', 'adv-empty', view === 'upcoming' ? 'No upcoming meetings. Use “Add meeting” to schedule one.'
@@ -318,6 +428,7 @@
       var label = view === 'done' ? ['Completed', 's-ok'] : view === 'cancelled' ? ['Cancelled', 's-muted']
         : past ? ['Past, not closed', 's-bad'] : isToday ? ['Today', 's-warn'] : ['Upcoming', 's-ok'];
       tags.append(el('span', 'adv-pill ' + label[1], label[0]));
+      if (m.calendarId) tags.append(el('span', 'as-gsrc', 'Google Calendar'));
       if (m.type) tags.append(el('span', null, m.type));
       if (m.mode) tags.append(el('span', null, '· ' + m.mode));
       var agenda = el('div', 'agenda', m.agenda || 'No agenda added.');
@@ -337,7 +448,8 @@
         back.addEventListener('click', function () { update(m, { status: 'Scheduled', closedAt: '' }, back); });
         acts.append(edit, back);
       }
-      acts.append(confirmButton('Delete', 'Click again to delete', function (b) { remove(m, b); }));
+      // a Google Calendar meeting would come back on the next sync: it is cancelled here, or deleted in Calendar
+      if (!m.calendarId) acts.append(confirmButton('Delete', 'Click again to delete', function (b) { remove(m, b); }));
       body.append(who, tags, agenda, acts);
       li.append(when, body);
       target.appendChild(li);
@@ -834,6 +946,13 @@
     var res = dash.data('openReminders');
     if (res.status !== 'ok' || !res.data) { ul.append(el('li', 'wq-empty', res.status === 'error' ? 'Couldn’t load follow-ups and reminders.' : 'Loading…')); return; }
     var items = res.data.map(function (r) { return Object.assign({}, r, { t: r.kind === 'Follow-up' ? 'call' : 'reminder' }); });
+    var G = window.ASgoogle, gnotes = [];
+    if (G && G.status === 'ok' && G.data) {
+      var tk = G.data.tasks || {};
+      if (!tk.connected) gnotes.push('Connect Google Tasks in ArmSpace (Meetings or EOD → Connected apps) to see your tasks here.');
+      else if (tk.error) gnotes.push(tk.error);
+      if ((G.data.calendar || {}).error) gnotes.push(G.data.calendar.error);
+    }
     var typed = items.filter(function (r) { return type === 'all' || r.t === type; });
 
     // counts per timeframe (for the chosen type), and the starting view
@@ -848,6 +967,7 @@
       b.querySelector('.wq-n').textContent = counts[b.dataset.r];
     });
     card.querySelector('.wq-total').textContent = items.length + ' open';
+    gnotes.forEach(function (n) { ul.append(el('li', 'as-gnote', n)); });
 
     var test = RANGES.find(function (r) { return r[0] === range; })[2];
     var rows = typed.filter(function (r) { return test(r.days); });
@@ -868,10 +988,11 @@
       var due = el('div', 'wq-due');
       due.append(el('span', 'wq-rel', relLabel(r.days)));
       due.title = dateLabel(r.date);
-      var who = el('button', 'wq-client', r.client);
+      var who = el('button', 'wq-client', r.client || '—');
       who.type = 'button';
       who.title = 'Open client';
-      who.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
+      if (r.client) who.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
+      else who.disabled = true;
       var lines = String(r.task || '').split('\n');
       var task = el('div', 'wq-task');
       var first = lines[0].replace(/^Follow-up call:?\s*/, '') || (r.t === 'call' ? 'Follow-up call' : '');
@@ -1020,53 +1141,62 @@
 })();
 
 // ---------------------------------------------------------------------------------------------------------------
-// Clients: categories (Existing / Newly onboarded) and a browse list; and navigation: a Back link on the client card,
-// Esc to go back, and the browser's Back button stepping through tabs and opened clients.
-// Category: "Newly onboarded" when the client-since month is within the last NEW_MONTHS months, else "Existing".
-// A per-client override (details.category = "existing" | "new") is set in Client details.
+// Clients: categories (Existing / Prospects) and a browse list; prospects can be added and edited here; and
+// navigation: a Back link on the client card, Esc to go back, and the browser's Back button stepping through tabs
+// and opened clients.
+// A prospect is an entry in the client list whose details say category "prospect", so it gets everything a client
+// gets (card, conversation log, meetings, follow-ups). Prospects stay out of the book figures (clients, AUM, SIP,
+// reviews). "Onboarded" (on the row, the card and the edit form) turns one into an existing client.
 // ---------------------------------------------------------------------------------------------------------------
 (function () {
   if (!window.dash || !window.ArmSpaceTracker) return;
-  var NEW_MONTHS = 6;
   var $ = function (s) { return document.querySelector(s); };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-  var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  var STATUSES = ['New', 'Contacted', 'Meeting scheduled', 'Proposal shared', 'Not interested'];
 
-  function sinceMonth(s) {              // "Feb 2026" / "2025" / "2026-02-10" -> months since epoch, or null
-    s = String(s || '').trim();
-    var m = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{4})$/), y;
-    if (m && MON[m[1].toLowerCase()] != null) return +m[2] * 12 + MON[m[1].toLowerCase()];
-    if ((m = s.match(/^(\d{4})-(\d{2})/))) return +m[1] * 12 + (+m[2] - 1);
-    if ((y = s.match(/^(\d{4})$/))) return +y[1] * 12 + 11; // a bare year: the latest month it could be
-    return null;
-  }
   function details(name) {   // the most recently saved record for this client (there can be more than one)
     var rows = (dash.data('details').data || []).filter(function (r) { return r.client === name; });
     rows.sort(function (a, b) { return String(b.savedAt || '').localeCompare(String(a.savedAt || '')); });
     return rows[0] || {};
   }
-  function category(name) {
-    var d = details(name);
-    if (d.category === 'new' || d.category === 'existing') return d.category;
-    var s = sinceMonth(d.onboarded);
-    if (s == null) return 'existing';
-    var now = new Date(), cur = now.getFullYear() * 12 + now.getMonth();
-    return cur - s < NEW_MONTHS ? 'new' : 'existing';
-  }
+  function category(name) { return details(name).category === 'prospect' ? 'prospect' : 'existing'; }
   window.ArmSpaceTracker.category = category;
-  var LABEL = { existing: 'Existing client', new: 'Newly onboarded' };
+  var LABEL = { existing: 'Existing client', prospect: 'Prospect' };
+
+  async function ctx() {
+    var c = await Promise.all([claude.use('db'), claude.use('user')]);
+    return { db: c[0], base: 'data/users/' + (await c[1].id()) + '/advisor/' };
+  }
+  async function saveDetails(c, name, patch, from) {   // details are keyed by the client's name
+    var cur = Object.assign({}, details(from || name));
+    delete cur.id;
+    await c.db.doc(c.base + 'clients/' + window.ADVfmt.slug(name)).set(Object.assign(cur, patch, { client: name, savedAt: new Date().toISOString() }));
+  }
+
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  async function onboard(name, btn) {   // prospect -> existing client, client since this month
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    try {
+      var c = await ctx(), now = new Date();
+      await saveDetails(c, name, { category: 'existing', onboarded: MONTHS[now.getMonth()] + ' ' + now.getFullYear(),
+        convertedAt: now.toISOString().slice(0, 10) });
+      if (editing && editing.client === name) editing = null;
+      dash.draw('cl-browse');
+    } catch (e) { if (btn) { btn.disabled = false; btn.textContent = 'Retry'; } }
+  }
 
   // ---- category filter + browse list (shown when no client is open) ---------------------------------------------
   var card = $('#client-card'), pick = $('#adv-pick'), none = $('#card-none'), body = $('#card-body');
   if (!card || !pick || !body) return;
   var cat = 'all';
+  var editing = null;   // the prospect form: null = closed, {} = new prospect, {client, ...} = editing that prospect
   var cats = el('div', 'cl-cats');
   cats.setAttribute('role', 'tablist');
-  [['all', 'All clients'], ['existing', 'Existing'], ['new', 'Newly onboarded']].forEach(function (c) {
+  [['all', 'All'], ['existing', 'Existing clients'], ['prospect', 'Prospects']].forEach(function (c) {
     var b = el('button', 'cl-cat');
     b.type = 'button'; b.dataset.c = c[0]; b.setAttribute('role', 'tab');
     b.innerHTML = '<span>' + c[1] + '</span><span class="cl-cat-n"></span>';
-    b.addEventListener('click', function () { cat = c[0]; dash.draw('cl-browse'); });
+    b.addEventListener('click', function () { cat = c[0]; editing = null; dash.draw('cl-browse'); });
     cats.append(b);
   });
   var searchRow = pick.closest('.adv-row');
@@ -1085,10 +1215,86 @@
     listEl.replaceChildren.apply(listEl, names.map(function (n) { var o = document.createElement('option'); o.value = n; return o; }));
   };
 
+  // ---- the prospect form ------------------------------------------------------------------------------------------
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+  function prospectForm() {
+    var p = editing, d = p.client ? details(p.client) : {};
+    var roster = (dash.data('clients').data || []).find(function (r) { return r.client === p.client; }) || {};
+    var f = el('div', 'as-meet-form cl-pform');
+    f.innerHTML =
+      '<div class="as-form-title">' + (p.client ? 'Edit prospect' : 'New prospect') + '</div>' +
+      '<div class="as-form-grid">' +
+      '<label>Name<input class="adv-input" name="name" autocomplete="off" placeholder="Full name"></label>' +
+      '<label>Mobile<input class="adv-input" name="mobile" autocomplete="off" inputmode="tel"></label>' +
+      '<label>Email<input class="adv-input" name="email" type="email" autocomplete="off"></label>' +
+      '<label>Status<select class="dash-select adv-input" name="status">' + STATUSES.map(function (s) {
+        return '<option' + (s === (d.prospectStatus || 'New') ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></label>' +
+      '<label>Source<input class="adv-input" name="source" autocomplete="off" placeholder="e.g. Referred by a client, event, walk-in"></label>' +
+      '<label>Interested in<input class="adv-input" name="interest" autocomplete="off" placeholder="e.g. SIP, tax saving, PMS"></label>' +
+      '<label>Potential investment (₹)<input class="adv-input" name="potential" type="number" min="0" step="1"></label>' +
+      '<label class="as-span2">Note<textarea class="adv-area" name="note" rows="2"></textarea></label>' +
+      '</div><div class="as-form-acts"><button type="button" class="adv-btn" data-act="save">' + (p.client ? 'Save changes' : 'Add prospect') + '</button>' +
+      '<button type="button" class="adv-btn ghost" data-act="close">Cancel</button>' +
+      (p.client ? '<span class="cl-pform-gap"></span><button type="button" class="adv-btn ghost" data-act="convert">Onboarded</button>' +
+                  '<button type="button" class="adv-btn ghost" data-act="delete">Delete</button>' : '') +
+      '<span class="as-form-msg" role="status"></span></div>';
+    var q = function (n) { return f.querySelector('[name="' + n + '"]'); };
+    q('name').value = p.client || ''; q('mobile').value = roster.mobile || ''; q('email').value = roster.email || d.email || '';
+    q('source').value = d.source || ''; q('interest').value = d.interest || ''; q('potential').value = d.potential || ''; q('note').value = d.note || '';
+    var msg = f.querySelector('.as-form-msg');
+    var close = function () { editing = null; dash.draw('cl-browse'); };
+    f.querySelector('[data-act="close"]').addEventListener('click', close);
+    f.querySelector('[data-act="save"]').addEventListener('click', async function (e) {
+      var name = q('name').value.trim().replace(/\s+/g, ' ');
+      if (!name) { msg.textContent = 'Enter the prospect’s name.'; q('name').focus(); return; }
+      var taken = (dash.data('clients').data || []).some(function (r) { return r.client.toLowerCase() === name.toLowerCase() && r.client !== p.client; });
+      if (taken) { msg.textContent = 'There is already a client or prospect called “' + name + '”.'; q('name').focus(); return; }
+      e.target.disabled = true;
+      try {
+        var c = await ctx();
+        var info = { category: 'prospect', prospectStatus: q('status').value, source: q('source').value.trim(),
+          interest: q('interest').value.trim(), potential: Number(q('potential').value) || 0, note: q('note').value.trim(), email: q('email').value.trim() };
+        var row = { client: name, mobile: q('mobile').value.trim(), email: info.email };
+        if (!p.client) {
+          await c.db.collection(c.base + 'roster').add(Object.assign(row, { prospect: true, createdAt: new Date().toISOString() }));
+          await saveDetails(c, name, info);
+        } else {
+          if (roster.id) await c.db.doc(c.base + 'roster/' + roster.id).update(row);
+          await saveDetails(c, name, info, p.client);
+          if (name !== p.client) await rename(c, p.client, name);
+        }
+        editing = null;
+        dash.draw('cl-browse');
+      } catch (err) { e.target.disabled = false; msg.textContent = 'That wasn’t saved. Please try again.'; }
+    });
+    var convert = f.querySelector('[data-act="convert"]');
+    if (convert) convert.addEventListener('click', function () { onboard(p.client, convert); });
+    var del = f.querySelector('[data-act="delete"]');
+    if (del) del.addEventListener('click', async function () {
+      if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Click again to delete'; return; }
+      del.disabled = true;
+      try {
+        var c = await ctx();
+        if (roster.id) await c.db.doc(c.base + 'roster/' + roster.id).delete();
+        await c.db.doc(c.base + 'clients/' + window.ADVfmt.slug(p.client)).delete();
+        close();
+      } catch (err) { del.disabled = false; msg.textContent = 'That wasn’t deleted. Please try again.'; }
+    });
+    setTimeout(function () { q('name').focus(); }, 0);
+    return f;
+  }
+  async function rename(c, from, to) {   // a renamed prospect keeps their conversations, meetings, reminders, references
+    await c.db.doc(c.base + 'clients/' + window.ADVfmt.slug(from)).delete();
+    for (var coll of ['interactions', 'meetings', 'reminders', 'references']) {
+      for (var r of (dash.data(coll).data || []).filter(function (x) { return x.client === from; }))
+        await c.db.doc(c.base + coll + '/' + r.id).update({ client: to });
+    }
+  }
+
   var INR = function (v) { return v ? (window.ADVfmt ? window.ADVfmt.inrSym(v) : '₹' + v) : '—'; };
   dash.draw('cl-browse', function (box) {
     var book = dash.data('book').data || [];
-    var counts = { all: book.length, existing: 0, new: 0 };
+    var counts = { all: book.length, existing: 0, prospect: 0 };
     book.forEach(function (r) { counts[category(r.client)]++; });
     cats.querySelectorAll('.cl-cat').forEach(function (b) {
       b.classList.toggle('is-on', b.dataset.c === cat);
@@ -1099,45 +1305,76 @@
     box.replaceChildren();
     if (window.ADV && window.ADV.selected) { box.hidden = true; return; }
     box.hidden = false;
+    var pros = cat === 'prospect';
     var rows = book.filter(function (r) { return cat === 'all' || category(r.client) === cat; });
-    if (cat === 'new') rows.sort(function (a, b) { return (sinceMonth(details(b.client).onboarded) || 0) - (sinceMonth(details(a.client).onboarded) || 0); });
+    if (pros) rows.sort(function (a, b) { return String(details(b.client).savedAt || '').localeCompare(String(details(a.client).savedAt || '')); });
     else rows.sort(function (a, b) { return (Number(b.aum) || 0) - (Number(a.aum) || 0); });
     var head = el('div', 'cl-browse-head');
-    head.append(el('p', 'cl-browse-note', cat === 'new'
-      ? 'Clients who joined in the last ' + NEW_MONTHS + ' months, newest first.'
-      : cat === 'existing' ? 'Established clients, largest first.' : 'Every client, largest first. Search above or pick one below.'));
+    head.append(el('p', 'cl-browse-note', pros ? 'People you are talking to who haven’t invested yet. Open one to log a conversation or set a follow-up.'
+      : cat === 'existing' ? 'Your clients, largest first.' : 'Every client and prospect, largest first. Search above or pick one below.'));
+    if (pros || cat === 'all') {
+      var add = el('button', 'adv-btn small', '+ Add prospect');
+      add.type = 'button';
+      add.addEventListener('click', function () { cat = 'prospect'; editing = {}; dash.draw('cl-browse'); });
+      head.append(add);
+    }
     box.append(head);
+    if (editing) box.append(prospectForm());
     if (!rows.length) {
-      box.append(el('p', 'cl-empty', cat === 'new'
-        ? 'No newly onboarded clients. A client counts as new when their "client since" month is in the last ' + NEW_MONTHS + ' months, or when you set it in Client details.'
-        : 'No clients here yet.'));
+      box.append(el('p', 'cl-empty', pros ? 'No prospects yet. Use “+ Add prospect” to add someone you are talking to.' : 'No clients here yet.'));
       return;
     }
-    var table = el('div', 'cl-table');
+    var table = el('div', 'cl-table' + (pros ? ' cl-table-p' : ''));
     var th = el('div', 'cl-tr cl-th');
-    ['Client', 'Stage', 'Client since', 'AUM', 'Next follow-up'].forEach(function (t) { th.append(el('span', null, t)); });
+    (pros ? ['Prospect', 'Status', 'Interested in', 'Mobile', 'Next follow-up', '', '']
+      : ['Client', 'Stage', 'Client since', 'AUM', 'Next follow-up']).forEach(function (t) { th.append(el('span', null, t)); });
     table.append(th);
     rows.forEach(function (r) {
-      var tr = el('button', 'cl-tr');
-      tr.type = 'button';
+      var d = details(r.client);
+      var tr = el('div', 'cl-tr');
+      tr.setAttribute('role', 'button'); tr.tabIndex = 0;
       var name = el('span', 'cl-name', r.client);
-      if (category(r.client) === 'new') name.append(el('span', 'cl-new', 'New'));
-      tr.append(name, el('span', null, r.stage || '—'), el('span', null, details(r.client).onboarded || '—'),
-        el('span', 'cl-num', INR(r.aum)), el('span', null, r.nextFollow && window.ADVfmt ? window.ADVfmt.date(r.nextFollow) : '—'));
-      tr.addEventListener('click', function () { window.ADVselect(r.client, true); });
+      if (!pros && category(r.client) === 'prospect') name.append(el('span', 'cl-tag', 'Prospect'));
+      var next = el('span', null, r.nextFollow && window.ADVfmt ? window.ADVfmt.date(r.nextFollow) : '—');
+      if (pros) {
+        var edit = el('button', 'cl-edit', 'Edit');
+        edit.type = 'button';
+        edit.addEventListener('click', function (e) { e.stopPropagation(); editing = { client: r.client }; dash.draw('cl-browse'); });
+        var ob = el('button', 'adv-btn small cl-onboard', 'Onboarded');
+        ob.type = 'button';
+        ob.title = 'Now a client: move to Existing clients';
+        ob.addEventListener('click', function (e) { e.stopPropagation(); onboard(r.client, ob); });
+        tr.append(name, el('span', null, d.prospectStatus || 'New'), el('span', null, d.interest || '—'), el('span', null, r.mobile || '—'), next, edit, ob);
+      } else {
+        tr.append(name, el('span', null, r.stage || '—'), el('span', null, d.onboarded || '—'), el('span', 'cl-num', INR(r.aum)), next);
+      }
+      var open = function () { window.ADVselect(r.client, true); };
+      tr.addEventListener('click', open);
+      tr.addEventListener('keydown', function (e) { if (e.key === 'Enter') open(); });
       table.append(tr);
     });
     box.append(table);
   });
 
-  // ---- category on the profile, and the override in Client details ----------------------------------------------
-  var origCard = null;
+  // ---- category on the profile, and the choice in Client details ---------------------------------------------------
   function decorateProfile() {
     var name = window.ADV && window.ADV.selected;
     var tags = document.querySelector('.cp-tags');
     if (!name || !tags || tags.querySelector('.cp-tag-cat')) return;
     var c = category(name);
-    var t = el('span', 'cp-tag cp-tag-cat' + (c === 'new' ? ' is-new' : ''), LABEL[c]);
+    var t = el('span', 'cp-tag cp-tag-cat' + (c === 'prospect' ? ' is-new' : ''), LABEL[c]);
+    if (c === 'prospect') {   // edit the prospect from their card too
+      var e = el('button', 'cp-link cl-card-edit', 'Edit prospect');
+      e.type = 'button';
+      e.addEventListener('click', function () { var n = name; window.ADV.selected = null; body.classList.add('adv-off');
+        cat = 'prospect'; editing = { client: n }; dash.draw('card'); dash.draw('cl-browse'); });
+      tags.insertBefore(e, tags.firstChild);
+      var ob = el('button', 'adv-btn small cl-onboard', 'Onboarded');
+      ob.type = 'button';
+      ob.title = 'Now a client: move to Existing clients';
+      ob.addEventListener('click', function () { onboard(name, ob).then(function () { dash.draw('card'); }); });
+      tags.insertBefore(ob, tags.firstChild);
+    }
     tags.insertBefore(t, tags.firstChild);
   }
   new MutationObserver(decorateProfile).observe(body, { childList: true, subtree: true });
@@ -1148,20 +1385,15 @@
     lab.append(document.createTextNode('Category'));
     var sel = el('select', 'dash-select adv-input');
     sel.id = 'd-category';
-    sel.innerHTML = '<option value="">Auto (from client-since date)</option><option value="existing">Existing client</option><option value="new">Newly onboarded</option>';
+    sel.innerHTML = '<option value="existing">Existing client</option><option value="prospect">Prospect</option>';
     lab.append(sel);
     var saveRow = form.querySelector('.full.adv-row');
     form.insertBefore(lab, saveRow);
     sel.addEventListener('change', async function () {
       var name = window.ADV && window.ADV.selected;
       if (!name) return;
-      try {
-        var c = await Promise.all([claude.use('db'), claude.use('user')]);
-        var cur = Object.assign({}, details(name));
-        delete cur.id;
-        await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/clients/' + window.ADVfmt.slug(name))
-          .set(Object.assign(cur, { client: name, category: sel.value, savedAt: new Date().toISOString() }));
-      } catch (e) { /* the save bar shows the error */ }
+      try { var c = await ctx(); await saveDetails(c, name, { category: sel.value }); }
+      catch (e) { /* the save bar shows the error */ }
     });
   }
 
@@ -1221,7 +1453,7 @@
         back.querySelector('.cl-back-lbl').textContent = cameFrom ? 'Back to ' + (document.querySelector('#as-tab-' + cameFrom) || {}).textContent : 'Back to clients';
         if (currentTab() !== 'clients') origShow('clients');
         var dc = document.querySelector('#d-category');
-        if (dc) dc.value = details(name).category || '';
+        if (dc) dc.value = category(name);
         push({ tab: 'clients', client: name });
         dash.draw('cl-browse');
         window.scrollTo({ top: 0 });

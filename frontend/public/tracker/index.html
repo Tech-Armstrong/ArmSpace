@@ -69,11 +69,24 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     if (!t) { try { t = localStorage.getItem('theme'); } catch (e) {} }
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
     else delete document.documentElement.dataset.theme;
+    // Inside ArmSpace: use the app's live colour tokens, so the tracker always matches the rest of the site.
+    try {
+      if (window.parent === window) return;
+      var css = window.parent.getComputedStyle(window.parent.document.documentElement);
+      TOKENS.forEach(function (n) {
+        var v = css.getPropertyValue('--' + n).trim();
+        if (v) document.documentElement.style.setProperty('--' + n, v);
+      });
+    } catch (e) {}
   }
+  var TOKENS = ['paper', 'sheet', 'raised', 'ink', 'ink-2', 'ink-3', 'rule', 'rule-strong', 'accent', 'accent-hover',
+    'accent-ink', 'accent-wash', 'brand-green', 'brand-green-wash', 'ask', 'warm-wash', 'warm-rule', 'warm-ink', 'ok',
+    'no', 'no-wash', 'focus', 'shadow'];
   sync();
   try {
     new MutationObserver(sync).observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   } catch (e) {}
+  try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', sync); } catch (e) {}
 })();
 </script>
 </head>
@@ -93,7 +106,8 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
   var rev = 0, saveTimer = 0, saving = false, pending = false;
   var COLLECTIONS = ['clients', 'details', 'interactions', 'meetings', 'reminders', 'references'];
   // Database collection name used by the dashboard code -> local dataset name
-  var DB_TO_SET = { clients: 'details', interactions: 'interactions', meetings: 'meetings', reminders: 'reminders', references: 'references' };
+  var DB_TO_SET = { clients: 'details', interactions: 'interactions', meetings: 'meetings', reminders: 'reminders', references: 'references',
+    roster: 'clients' };  // roster: the client list itself (prospects are added to it from the Clients tab)
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   var store = {};
@@ -605,6 +619,7 @@ dash.calc('book', {
       const followStatus = parked ? 'No follow-up' : fd === null ? 'Not contacted' : fd < 0 ? 'Overdue' : fd === 0 ? 'Due today' : fd <= 7 ? 'This week' : 'Upcoming';
       return {
         client: c.client, mobile: c.mobile || '', stage: d.stage || '', priority: d.priority || '', onboarded: d.onboarded ? String(d.onboarded) : '',
+        prospect: d.category === 'prospect',
         aum: Number(d.aum) || 0, sip: Number(d.sip) || 0, addSip: Number(d.addSip) || 0,
         lastReview, nextReview, reviewDays: rd, reviewStatus,
         lastConnect: l ? l.date : null, lastMode: l ? (l.mode || '') : '', lastOutcome: l ? (l.outcome || '') : '',
@@ -625,13 +640,15 @@ dash.calc('kpis', {
     const wk = new Date(todayS + 'T00:00:00Z'); wk.setUTCDate(wk.getUTCDate() + 6); const weekS = wk.toISOString().slice(0, 10);
     const open = meetings.filter((m) => m.date && (m.status || 'Scheduled') === 'Scheduled');
     const n = (k, v) => book.filter((r) => r[k] === v).length;
-    const sum = (k) => book.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+    const cl = book.filter((r) => !r.prospect);  // the book: clients, not prospects
+    const nc = (k, v) => cl.filter((r) => r[k] === v).length;
+    const sum = (k) => cl.reduce((a, r) => a + (Number(r[k]) || 0), 0);
     return [{
-      clients: book.length,
+      clients: cl.length, prospects: book.length - cl.length,
       overdue: n('followStatus', 'Overdue'), dueToday: n('followStatus', 'Due today'),
       dueWeek: n('followStatus', 'This week'), notContacted: n('followStatus', 'Not contacted'),
-      reviewOverdue: n('reviewStatus', 'Overdue'), reviewSoon: n('reviewStatus', 'Due soon'),
-      reviewOk: n('reviewStatus', 'On track'), reviewNone: n('reviewStatus', 'No review date'),
+      reviewOverdue: nc('reviewStatus', 'Overdue'), reviewSoon: nc('reviewStatus', 'Due soon'),
+      reviewOk: nc('reviewStatus', 'On track'), reviewNone: nc('reviewStatus', 'No review date'),
       aum: sum('aum'), sip: sum('sip'), addSip: sum('addSip'),
       meetToday: open.filter((m) => m.date === todayS).length,
       meetWeek: open.filter((m) => m.date >= todayS && m.date <= weekS).length,

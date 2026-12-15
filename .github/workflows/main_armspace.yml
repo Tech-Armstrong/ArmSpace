@@ -13,6 +13,12 @@ on:
       - 'main'
   workflow_dispatch:
 
+# One deployment at a time: a push made while another is still deploying waits for it instead of failing with
+# "Conflict (CODE: 409)" from App Service.
+concurrency:
+  group: deploy-armspace
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest

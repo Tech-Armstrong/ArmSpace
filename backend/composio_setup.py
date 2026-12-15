@@ -31,9 +31,9 @@ OPTIONAL_TOOLKITS = [t for t in _slugs(os.getenv("COMPOSIO_OPTIONAL_TOOLKITS", "
                      + [t for t in _required if t in ALWAYS_OPTIONAL] if t not in TOOLKITS]
 OPTIONAL_TOOLKITS = list(dict.fromkeys(OPTIONAL_TOOLKITS))
 # Optional apps offered to one role only (connect them under "Connected apps"); nobody else gets their tools.
-# .env: COMPOSIO_RM_TOOLKITS=googlecalendar (comma separated; empty turns it off).
+# .env: COMPOSIO_RM_TOOLKITS=googlecalendar,googletasks (comma separated; empty turns it off).
 ROLE_TOOLKITS = {
-    "Relationship Manager": [t for t in _slugs(os.getenv("COMPOSIO_RM_TOOLKITS", "googlecalendar"))
+    "Relationship Manager": [t for t in _slugs(os.getenv("COMPOSIO_RM_TOOLKITS", "googlecalendar,googletasks"))
                              if t not in TOOLKITS + OPTIONAL_TOOLKITS],
 }
 # Every app anyone may have (what a connect request may name; each user is still limited to user_toolkits()).
