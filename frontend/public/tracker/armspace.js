@@ -739,14 +739,21 @@
 
     // status blocks
     var grid = el('div', 'cp-grid');
+    var coming = block('Coming up', [
+      ['Next meeting', meet ? F.date(meet.date) + (meet.time ? ', ' + meet.time : '') + (meet.type ? ' · ' + meet.type : '') : ''],
+      ['Next reminder', rem ? F.date(rem.date) + ' · ' + rem.task : ''],
+      ['References', refs ? refs.received + ' received · ' + refs.promised + ' promised' : ''],
+    ]);
+    if (window.ADVaddReference) {  // opens the reference form (Book & references) with this client filled in
+      var addRef = el('button', 'cp-link adv-noprint', '+ Add reference');
+      addRef.type = 'button';
+      addRef.addEventListener('click', function () { window.ADVaddReference(r.client); });
+      coming.appendChild(addRef);
+    }
     grid.append(
       block('Follow-up', [['Next follow-up', r.nextFollow ? F.date(r.nextFollow) : ''], ['Next step', r.nextStep]], r.followStatus),
       block('Quarterly review', [['Last review', r.lastReview ? F.date(r.lastReview) : ''], ['Next review', r.nextReview ? F.date(r.nextReview) : '']], r.reviewStatus),
-      block('Coming up', [
-        ['Next meeting', meet ? F.date(meet.date) + (meet.time ? ', ' + meet.time : '') + (meet.type ? ' · ' + meet.type : '') : ''],
-        ['Next reminder', rem ? F.date(rem.date) + ' · ' + rem.task : ''],
-        ['References', refs ? refs.received + ' received · ' + refs.promised + ' promised' : ''],
-      ]));
+      coming);
     wrap.append(grid);
 
     if (r.lastDiscussion) {
@@ -1334,4 +1341,249 @@
     det.hidden = true;
     col.after(det);  // kept (hidden) so the tracker's own code still finds its fields
   }
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// References: add, edit and delete them (the standalone page only shows totals). One row per reference:
+// {client, referredName, status: Promised | Received | Converted, count, date, note}. The totals, "References by
+// client" and the client card all read the same rows, so they update by themselves.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  var section = document.querySelector('#references');
+  if (!section || !window.dash) return;
+
+  var STATUSES = ['Promised', 'Received', 'Converted'];
+  var editing = null; // null = form closed, {} = new reference, {id, ...} = editing that reference
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  async function db() {
+    var res = await Promise.all([claude.use('db'), claude.use('user')]);
+    return { db: res[0], uid: await res[1].id() };
+  }
+  function path(uid, id) { return 'data/users/' + uid + '/advisor/references' + (id ? '/' + id : ''); }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+
+  var card = el('div', 'adv-card');
+  card.id = 'ref-list';
+  card.style.marginTop = 'var(--cds-gap-md)';
+  var head = el('div', 'as-meet-head');
+  var h3 = el('h3', 'adv-h2', 'All references');
+  var add = el('button', 'adv-btn small', '+ Add reference');
+  add.type = 'button';
+  add.addEventListener('click', function () { editing = {}; dash.draw('ref-list'); });
+  head.append(h3, add);
+  var form = el('div', 'as-meet-form');
+  form.hidden = true;
+  var scroll = el('div', 'adv-scroll');
+  scroll.innerHTML = '<table class="adv-table as-ref-table"><thead><tr><th>Date</th><th>Client</th><th>Referred name</th>' +
+    '<th>Status</th><th class="num">Count</th><th>Note</th><th></th></tr></thead><tbody data-draw="ref-list"></tbody></table>';
+  card.append(head, form, scroll);
+  var summary = section.querySelector('#ref-table');
+  if (summary) summary.after(card); else section.appendChild(card);
+
+  window.ADVaddReference = function (client) {  // from the client card: switch to Book & references, form open
+    editing = { client: client || '' };
+    dash.draw('ref-list');
+    if (window.ArmSpaceTracker) window.ArmSpaceTracker.show('book', '#ref-list');
+    else card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  function options(values, current) {
+    var all = values.slice();
+    if (current && all.indexOf(current) < 0) all.unshift(current);
+    return all.map(function (v) { return '<option' + (v === current ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('');
+  }
+
+  function drawForm() {
+    form.replaceChildren();
+    form.hidden = !editing;
+    if (!editing) return;
+    var r = editing;
+    form.innerHTML =
+      '<div class="as-form-title">' + (r.id ? 'Edit reference' : 'New reference') + '</div>' +
+      '<div class="as-form-grid">' +
+      '<label>Referred by (client)<input class="adv-input" name="client" list="adv-client-list" autocomplete="off" placeholder="Client name"></label>' +
+      '<label>Referred name<input class="adv-input" name="referredName" autocomplete="off" placeholder="Who they referred"></label>' +
+      '<label>Status<select class="dash-select adv-input" name="status">' + options(STATUSES, r.status || 'Received') + '</select></label>' +
+      '<label>Date<input class="adv-input" name="date" type="date" min="2000-01-01" max="2100-12-31"></label>' +
+      '<label>How many people<input class="adv-input" name="count" type="number" min="1" step="1"></label>' +
+      '<label class="as-span2">Note<textarea class="adv-area" name="note" rows="2" placeholder="e.g. Colleague, interested in SIP"></textarea></label>' +
+      '</div><div class="as-form-acts"><button type="button" class="adv-btn" data-act="save">' + (r.id ? 'Save changes' : 'Add reference') +
+      '</button><button type="button" class="adv-btn ghost" data-act="close">Cancel</button><span class="as-form-msg" role="status"></span></div>';
+    var f = function (n) { return form.querySelector('[name="' + n + '"]'); };
+    f('client').value = r.client != null ? r.client : (window.ADV && window.ADV.selected) || '';
+    f('referredName').value = r.referredName || '';
+    f('date').value = r.date || today();
+    f('count').value = r.count || 1;
+    f('note').value = r.note || '';
+    form.querySelector('[data-act="close"]').addEventListener('click', function () { editing = null; dash.draw('ref-list'); });
+    form.querySelector('[data-act="save"]').addEventListener('click', async function (e) {
+      var msg = form.querySelector('.as-form-msg');
+      var row = { client: f('client').value.trim(), referredName: f('referredName').value.trim(), status: f('status').value,
+                  date: f('date').value, count: Math.max(1, Math.round(Number(f('count').value) || 1)), note: f('note').value.trim() };
+      if (!row.client) { msg.textContent = 'Enter the client who referred.'; f('client').focus(); return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) { msg.textContent = 'Pick a date.'; f('date').focus(); return; }
+      e.target.disabled = true;
+      try {
+        var c = await db();
+        if (r.id) await c.db.doc(path(c.uid, r.id)).update(Object.assign(row, { updatedAt: new Date().toISOString() }));
+        else await c.db.collection(path(c.uid)).add(Object.assign(row, { createdAt: new Date().toISOString() }));
+        editing = null;
+        dash.draw('ref-list');
+      } catch (err) { e.target.disabled = false; msg.textContent = 'That wasn’t saved. Please try again.'; }
+    });
+    setTimeout(function () { (r.client ? f('referredName') : f('client')).focus(); }, 0);
+  }
+
+  function confirmButton(label, armedLabel, onGo) {
+    var b = el('button', 'adv-btn small ghost', label);
+    b.type = 'button';
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = armedLabel; b.classList.add('is-armed'); return; }
+      onGo(b);
+    });
+    return b;
+  }
+
+  dash.draw('ref-list', function (tbody) {
+    drawForm();
+    tbody.replaceChildren();
+    var res = dash.data('references');
+    var rows = ((res && res.data) || []).slice().sort(function (a, b) {
+      return String(b.date || '').localeCompare(String(a.date || '')) || String(a.client || '').localeCompare(String(b.client || ''));
+    });
+    if (!rows.length) {
+      var tr0 = el('tr'), td0 = el('td', 'adv-empty', 'No references yet. Use “+ Add reference” to record one.');
+      td0.colSpan = 7; tr0.appendChild(td0); tbody.appendChild(tr0); return;
+    }
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      if (editing && editing.id === r.id) tr.className = 'is-editing';
+      var cell = function (text, cls) { var td = el('td', cls, text == null || text === '' ? '—' : String(text)); tr.appendChild(td); return td; };
+      cell(r.date ? window.ADVfmt.date(r.date) : '', 'nowrap');
+      var who = cell(r.client, 'nowrap');
+      if (r.client) { who.classList.add('as-link'); who.addEventListener('click', function () { if (window.ADVselect) window.ADVselect(r.client, true); }); }
+      cell(r.referredName, 'wrap');
+      var st = el('td'); st.appendChild(window.ADVfmt.pill(r.status || 'Received'));
+      st.firstChild.className = 'adv-pill ' + (r.status === 'Converted' ? 's-ok' : r.status === 'Promised' ? 's-warn' : 's-muted');
+      tr.appendChild(st);
+      cell(String(Number(r.count) || 1), 'num');
+      cell(r.note, 'wrap');
+      var acts = el('td', 'as-ref-acts adv-noprint');
+      var edit = el('button', 'adv-btn small ghost', 'Edit');
+      edit.type = 'button';
+      edit.addEventListener('click', function () { editing = Object.assign({}, r); dash.draw('ref-list'); form.scrollIntoView({ block: 'nearest' }); });
+      acts.append(edit, confirmButton('Delete', 'Click again to delete', async function (b) {
+        b.disabled = true;
+        try { var c = await db(); await c.db.doc(path(c.uid, r.id)).delete(); if (editing && editing.id === r.id) editing = null; }
+        catch (e) { b.disabled = false; b.textContent = 'Could not delete'; }
+      }));
+      tr.appendChild(acts);
+      tbody.appendChild(tr);
+    });
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Conversation history: each logged conversation can be edited in place (date, mode, outcome, what was discussed,
+// next step, the follow-up date the client asked for) as well as deleted. Replaces how the history is drawn.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash) return;
+  var MODES = ['Call', 'Meeting', 'Video Call', 'WhatsApp', 'Email', 'SMS'];
+  var OUTCOMES = ['', 'Interested', 'Needs Time', 'Callback Requested', 'Documents Pending', 'Invested', 'SIP', 'Lumpsum',
+                  'No Response', 'Not Interested'];
+  var editingId = null;
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+  function options(values, current) {
+    var all = values.slice();
+    if (current && all.indexOf(current) < 0) all.push(current);
+    return all.map(function (v) { return '<option value="' + esc(v) + '"' + (v === (current || '') ? ' selected' : '') + '>' + (v ? esc(v) : '—') + '</option>'; }).join('');
+  }
+  async function db() {
+    var res = await Promise.all([claude.use('db'), claude.use('user')]);
+    return { db: res[0], uid: await res[1].id() };
+  }
+  function path(uid, id) { return 'data/users/' + uid + '/advisor/interactions/' + id; }
+
+  function editForm(li, r) {
+    var form = el('div', 'as-meet-form as-hist-form');
+    form.innerHTML =
+      '<div class="as-form-grid">' +
+      '<label>Date of connect<input class="adv-input" name="date" type="date" min="2000-01-01" max="2100-12-31"></label>' +
+      '<label>Mode<select class="dash-select adv-input" name="mode">' + options(MODES, r.mode || 'Call') + '</select></label>' +
+      '<label>Outcome<select class="dash-select adv-input" name="outcome">' + options(OUTCOMES, r.outcome || '') + '</select></label>' +
+      '<label>Follow-up date (if client asked)<input class="adv-input" name="followUp" type="date" min="2000-01-01" max="2100-12-31"></label>' +
+      '<label class="as-span2">What was discussed<textarea class="adv-area" name="discussion" rows="3"></textarea></label>' +
+      '<label class="as-span2">Next step agreed<input class="adv-input" name="nextStep"></label>' +
+      '</div><div class="as-form-acts"><button type="button" class="adv-btn" data-act="save">Save changes</button>' +
+      '<button type="button" class="adv-btn ghost" data-act="close">Cancel</button><span class="as-form-msg" role="status"></span></div>';
+    var f = function (n) { return form.querySelector('[name="' + n + '"]'); };
+    f('date').value = r.date || '';
+    f('followUp').value = r.followUp || '';
+    f('discussion').value = r.discussion || '';
+    f('nextStep').value = r.nextStep || '';
+    form.querySelector('[data-act="close"]').addEventListener('click', function () { editingId = null; dash.draw('history'); });
+    form.querySelector('[data-act="save"]').addEventListener('click', async function (e) {
+      var msg = form.querySelector('.as-form-msg');
+      var row = { date: f('date').value, mode: f('mode').value, outcome: f('outcome').value, followUp: f('followUp').value,
+                  discussion: f('discussion').value.trim(), nextStep: f('nextStep').value.trim() };
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) { msg.textContent = 'Pick the date of the conversation.'; f('date').focus(); return; }
+      if (row.followUp && !/^\d{4}-\d{2}-\d{2}$/.test(row.followUp)) { msg.textContent = 'Please enter a valid follow-up date.'; f('followUp').focus(); return; }
+      e.target.disabled = true;
+      try {
+        var c = await db();
+        editingId = null;
+        await c.db.doc(path(c.uid, r.id)).update(Object.assign(row, { editedAt: new Date().toISOString() }));
+      } catch (err) { editingId = r.id; e.target.disabled = false; msg.textContent = 'That wasn’t saved. Please try again.'; }
+    });
+    li.appendChild(form);
+    setTimeout(function () { f('discussion').focus(); }, 0);
+  }
+
+  dash.draw('history', function (ul) {
+    ul.replaceChildren();
+    var name = window.ADV && window.ADV.selected; if (!name) return;
+    var res = dash.data('interactions');
+    var msgLi = function (t, cls) { var li = el('li', cls, t); ul.appendChild(li); };
+    if (res.status !== 'ok') { msgLi(res.status === 'error' ? 'History could not load.' : 'Loading…'); return; }
+    var list = res.data.filter(function (r) { return r.client === name; }).sort(function (a, b) {
+      return String(b.date).localeCompare(String(a.date)) || String(b.savedAt || '').localeCompare(String(a.savedAt || ''));
+    });
+    if (editingId && !list.some(function (r) { return r.id === editingId; })) editingId = null; // another client opened
+    if (!list.length) { msgLi('No conversations logged yet for this client.', 'adv-empty'); return; }
+    list.forEach(function (r) {
+      var li = el('li', editingId === r.id ? 'is-editing' : '');
+      var meta = el('div', 'meta');
+      meta.append(el('b', null, window.ADVfmt.date(r.date)), el('span', null, [r.mode, r.outcome].filter(Boolean).join(' · ')));
+      if (r.followUp) meta.appendChild(el('span', null, 'Asked follow-up: ' + window.ADVfmt.date(r.followUp)));
+      if (r.editedAt) meta.appendChild(el('span', 'as-edited', 'edited'));
+      var acts = el('span', 'as-hist-acts adv-noprint');
+      if (editingId !== r.id) {
+        var edit = el('button', 'adv-btn ghost small', 'Edit');
+        edit.type = 'button';
+        edit.addEventListener('click', function () { editingId = r.id; dash.draw('history'); });
+        acts.appendChild(edit);
+      }
+      var del = el('button', 'adv-btn ghost small as-del', 'Delete');
+      del.type = 'button';
+      del.addEventListener('click', async function () {
+        if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Click again to delete'; return; }
+        del.disabled = true;
+        try { var c = await db(); if (editingId === r.id) editingId = null; await c.db.doc(path(c.uid, r.id)).delete(); }
+        catch (e) { del.disabled = false; del.textContent = 'Could not delete'; }
+      });
+      acts.appendChild(del);
+      meta.appendChild(acts);
+      li.appendChild(meta);
+      if (editingId === r.id) { editForm(li, r); ul.appendChild(li); return; }
+      if (r.discussion) li.appendChild(el('div', 'txt', r.discussion));
+      if (r.nextStep) li.appendChild(el('div', 'txt', 'Next step: ' + r.nextStep));
+      ul.appendChild(li);
+    });
+  });
 })();
