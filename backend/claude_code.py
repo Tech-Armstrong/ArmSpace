@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select, update
 
 import db
-from armspace_claude_sync import MAX_EVENTS, MAX_TEXT, VERSION, redact
+from armspace_claude_sync import MAX_EVENTS, MAX_TEXT, VERSION, is_ignored, redact
 
 ROLE = "Tech & Automation"
 KEEP_DAYS = 45  # events older than this are dropped
@@ -150,8 +150,8 @@ def store_upload(user_id: str, body: dict) -> dict:
         db.ensure_user(c, user_id)
         for s in sessions:
             sid = str((s or {}).get("session_id") or "")
-            if not _SESSION_ID.match(sid):
-                continue
+            if not _SESSION_ID.match(sid) or is_ignored(s.get("project")):
+                continue  # not a session id, or an ignored project (never kept)
             new = _clean_events(s.get("events"))
             if not new:
                 continue

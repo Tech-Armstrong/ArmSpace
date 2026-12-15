@@ -35,6 +35,7 @@ from sqlalchemy import or_, select, update
 
 import architecture
 import db
+from armspace_claude_sync import is_ignored
 from datetime_tools import TZ
 
 ROLE = "Tech & Automation"
@@ -107,6 +108,29 @@ def _migrate_keys() -> None:
     _migrated = True
 
 
+_purged = False
+
+
+def _purge_ignored() -> None:
+    """Once per process: drop everything already kept for IGNORED_PROJECTS (project lists, sessions, Workbench
+    entries), from before they were ignored."""
+    global _purged
+    if _purged:
+        return
+    p, s, w = db.claude_projects, db.claude_sessions, db.workbench_projects
+    with db.engine().begin() as c:
+        for r in c.execute(select(p.c.user_id, p.c.key, p.c.name)).all():
+            if is_ignored(r.key, r.name):
+                c.execute(p.delete().where(p.c.user_id == r.user_id, p.c.key == r.key))
+        for r in c.execute(select(s.c.user_id, s.c.session_id, s.c.project)).all():
+            if is_ignored(r.project):
+                c.execute(s.delete().where(s.c.user_id == r.user_id, s.c.session_id == r.session_id))
+        for r in c.execute(select(w.c.key, w.c.display_name)).all():
+            if is_ignored(r.key, r.display_name):
+                c.execute(w.delete().where(w.c.key == r.key))
+    _purged = True
+
+
 def _combined(target, source) -> dict:
     """Values for `target` after `source` is merged into it: everyone's lists put together, and the name, status,
     start date and description kept from the target where it has them."""
@@ -150,7 +174,9 @@ def team() -> list[dict]:
     found = {r.id: _name_for(r.id, r.display_name) for r in rows}
     for e in extra:  # listed but never signed in yet
         found.setdefault(e, _name_for(e, None))
-    from auth import team_emails
+    from auth import shared_logins, team_emails
+    for login in shared_logins():  # the team's sign-in address (techops@…) is not a person: its people are listed
+        found.pop(login, None)
     order = {e: i for i, e in enumerate(team_emails())}
     return sorted(({"id": k, "name": v} for k, v in found.items()),
                   key=lambda m: (order.get(m["id"].lower(), len(order)), m["name"].lower()))
@@ -181,6 +207,8 @@ def store_projects(user_id: str, projects: list) -> int:
             if not key:
                 continue
             name = str(p.get("name") or key).strip()[:255] or key
+            if is_ignored(key, name):
+                continue  # never kept (IGNORED_PROJECTS)
             first = _local_date(_when(p.get("first_at")))
             last = _when(p.get("last_at"))
             try:
@@ -209,6 +237,7 @@ def store_projects(user_id: str, projects: list) -> int:
 def board(viewer: str | None = None) -> dict:
     """The whole team's projects: {statuses, team, projects: [{key, name, folder, start_date, status, members, ...}]}."""
     _migrate_keys()
+    _purge_ignored()
     members = team()
     ids = [m["id"] for m in members]
     p, s, w, tok = db.claude_projects, db.claude_sessions, db.workbench_projects, db.claude_tokens
@@ -228,6 +257,8 @@ def board(viewer: str | None = None) -> dict:
     # per project (see _key) -> per member -> what we know
     proj = defaultdict(lambda: {"names": [], "desc": None, "desc_at": None, "members": defaultdict(lambda: {
         "sessions": 0, "first": None, "last": None, "uploaded": 0})})
+    prows = [r for r in prows if not is_ignored(r.key, r.name)]
+    srows = [r for r in srows if not is_ignored(r.project)]
     for r in prows:
         e = proj[key_of(r.name)]
         e["names"].append(r.name)
@@ -381,6 +412,8 @@ def add_project(user_id: str, body: dict) -> dict:
     name = str(body.get("name") or "").strip()[:255]
     if not name:
         raise ValueError("Give the project a name.")
+    if is_ignored(name):
+        raise ValueError(f"“{name}” is excluded from the Workbench.")
     key = _key(name)
     projects = board()["projects"]
     same = _resolve(key, _aliases())

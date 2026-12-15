@@ -37,7 +37,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = 3  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions
+VERSION = 4  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions; 4: IGNORED_PROJECTS
 HOME = Path.home()
 APP_DIR = HOME / ".armspace"
 CRED_FILE = APP_DIR / "credentials.json"
@@ -52,6 +52,19 @@ HOOK_THROTTLE = 10 * 60  # a Stop hook syncs at most this often; SessionEnd alwa
 MAX_TEXT = 2000  # characters kept per prompt or reply
 MAX_EVENTS = 400  # per session per upload (the newest are kept)
 BATCH = 20  # sessions per request
+# Project folders that are never uploaded (sessions or project list) nor kept by the server: as if they didn't exist.
+# Matched like the Workbench matches projects (letters and digits only, case ignored), on the project's name or on the
+# end of its ~/.claude/projects folder name (e.g. "d--Projects-kenzol-demo").
+IGNORED_PROJECTS = ("kenzoldemo", "wordtowork")
+
+
+def is_ignored(*names) -> bool:
+    """True if any of these project names / folder names is one of IGNORED_PROJECTS."""
+    for n in names:
+        k = re.sub(r"[\W_]+", "", str(n or "").lower())
+        if k and any(k == i or k.endswith(i) for i in IGNORED_PROJECTS):
+            return True
+    return False
 
 # ---------- secrets ----------
 _SECRETS = [
@@ -297,7 +310,7 @@ def scan_projects() -> list[dict]:
     out = []
     for folder in sorted((CLAUDE_DIR / "projects").glob("*")):
         files = list(folder.glob("*.jsonl")) if folder.is_dir() else []
-        if not files:
+        if not files or is_ignored(folder.name):
             continue
         first = cwd = None
         for f in files:
@@ -321,6 +334,8 @@ def scan_projects() -> list[dict]:
                 first = f_when
             if f_cwd and (cwd is None or f_when == first):
                 cwd = f_cwd
+        if is_ignored(Path(cwd).name if cwd else None):
+            continue
         last = max(f.stat().st_mtime for f in files)
         out.append({
             "key": folder.name[:255],
@@ -360,7 +375,8 @@ def sync(days: int = 2, quiet: bool = False) -> str:
     sent = state.get("files", {})  # path -> mtime last uploaded
     since = datetime.now(timezone.utc) - timedelta(days=days)
     files = [p for p in (CLAUDE_DIR / "projects").glob("*/*.jsonl")
-             if p.stat().st_mtime >= since.timestamp() and sent.get(str(p)) != p.stat().st_mtime]
+             if p.stat().st_mtime >= since.timestamp() and sent.get(str(p)) != p.stat().st_mtime
+             and not is_ignored(p.parent.name)]
     sessions, mtimes = [], {}
     for p in files:
         mtimes[str(p)] = p.stat().st_mtime
@@ -368,7 +384,7 @@ def sync(days: int = 2, quiet: bool = False) -> str:
             s = parse_session(p, since)
         except OSError:
             continue
-        if s:
+        if s and not is_ignored(s.get("project")):
             sessions.append(s)
     projects = scan_projects()
     projects_changed = json.dumps(projects, sort_keys=True) != json.dumps(state.get("projects"), sort_keys=True)
