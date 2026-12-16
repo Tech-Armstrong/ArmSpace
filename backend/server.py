@@ -565,6 +565,23 @@ async def tracker_calendar(request: Request, refresh: bool = False):
     return await run_in_threadpool(upcoming.tracker_calendar, user_id, refresh)
 
 
+@app.get("/api/tracker/meetings")
+async def tracker_meetings(request: Request):
+    """RM only: their client meetings saved in the meeting history graph (last 180 days), which the Client Tracker
+    logs once each as a conversation with that client."""
+    import meeting_graph
+
+    import meeting_notes
+
+    user_id = await _rm_user(request, "The Client Tracker")
+    if not meeting_graph.enabled():
+        return {"enabled": False, "meetings": [], "not_client": []}
+    feed = await run_in_threadpool(meeting_graph.tracker_feed, user_id)
+    said = await run_in_threadpool(meeting_notes.overrides, user_id)
+    # meetings the RM marked "not a client meeting": the tracker takes out the conversation it logged for them
+    return {"enabled": True, "meetings": feed, "not_client": [k for k, v in said.items() if not v["client_meeting"]]}
+
+
 # ---------- Claude Code (Tech & Automation): see claude_code.py ----------
 async def _tech_user(request: Request) -> str:
     user_id = current_user(request)
@@ -815,6 +832,102 @@ async def upcoming_meetings(request: Request, refresh: bool = False):
     if not user_id:
         raise HTTPException(401, "Please sign in again.")
     return await run_in_threadpool(upcoming.upcoming_meetings, user_id, refresh)
+
+
+# ---------- Meetings tab: one meeting's notes (meeting_notes.py) ----------
+GRANOLA_ID = __import__("re").compile(r"^[A-Za-z0-9_-]{3,80}$")
+
+
+def _when(value) -> datetime | None:
+    """An ISO time from the page -> an aware datetime (no offset = India time)."""
+    from datetime_tools import TZ
+
+    if not value:
+        return None
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=TZ)
+
+
+@app.get("/api/meetings/day")
+async def meetings_of_day(request: Request, date: str):
+    """The signed-in user's Granola meetings on one day (YYYY-MM-DD), earliest first."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    try:
+        day = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(400, "Use a date like 2026-12-15.") from None
+
+    def fetch():
+        found = upcoming.granola_list(user_id, {
+            "time_range": "custom", "from_date": day.isoformat(), "to_date": day.isoformat(), "limit": 100,
+            "max_participants": 10, "intent": "Show the user their meetings of one day"})
+        if found is None:
+            return None
+        return sorted(({"granola_id": m["granola_id"], "title": m["title"], "start": m["start"].isoformat(),
+                        "end": m["end"].isoformat() if m.get("end") else None, "people": upcoming.people_of(m)}
+                       for m in found if m.get("granola_id") and m["start"].date() == day),
+                      key=lambda m: m["start"])
+
+    meetings = await run_in_threadpool(fetch)
+    if meetings is None:
+        raise HTTPException(409, "Granola isn't connected. Connect it from the Meetings workspace.")
+    return {"date": day.isoformat(), "meetings": meetings}
+
+
+@app.post("/api/meetings/notes")
+async def meeting_notes_view(request: Request):
+    """One meeting's notes for the Meetings tab: {granola_id, title, start, end?, people?, refresh?}.
+    Saved notes come back at once; new ones are written in the background (30-120 seconds) and this answers
+    {"status": "working", "seconds": n} until they're ready."""
+    import meeting_notes
+
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Expected JSON.") from None
+    gid = str((body or {}).get("granola_id") or "")
+    start = _when(body.get("start"))
+    if not GRANOLA_ID.match(gid) or not start:
+        raise HTTPException(400, "Expected a Granola meeting id and its start time.")
+    people = [str(p)[:200] for p in (body.get("people") or [])[:40] if p]
+    meeting = {"granola_id": gid, "title": str(body.get("title") or "")[:500], "start": start,
+               "end": _when(body.get("end")), "people": people}
+    refresh = bool(body.get("refresh"))
+    if isinstance(body.get("client_meeting"), bool):  # the "Client meeting" switch: remember it, write them again
+        name = str(body.get("client_name") or "").strip()[:255]
+        if body["client_meeting"] and not name:
+            raise HTTPException(400, "Say which client or prospect the meeting was with.")
+        await run_in_threadpool(meeting_notes.set_override, user_id, gid, body["client_meeting"], name or None)
+        refresh = True
+    try:  # {"status": "working"} until the background job is done: the page asks again every few seconds
+        return await run_in_threadpool(meeting_notes.request_notes, user_id, meeting, refresh)
+    except Exception as e:  # noqa: BLE001 - e.g. Neo4j unreachable
+        print(f"Meeting notes for {gid} failed: {type(e).__name__}: {e}")
+        raise HTTPException(502, f"Couldn't write the notes just now ({type(e).__name__}). Try again.") from None
+
+
+@app.get("/api/meetings/transcript")
+async def meeting_transcript(request: Request, id: str):
+    """The Transcript tab: one meeting's whole transcript from Granola, as segments (never stored)."""
+    import meeting_notes
+
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    if not GRANOLA_ID.match(id or ""):
+        raise HTTPException(400, "Expected a Granola meeting id.")
+    try:
+        return await run_in_threadpool(meeting_notes.transcript_for, user_id, id)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Couldn't read the transcript from Granola ({type(e).__name__}).") from None
 
 
 @app.get("/api/leave")
@@ -1076,6 +1189,15 @@ def _summary_scheduler(stop: threading.Event) -> None:
                 print(f"Meeting analysis: {done}")
         except Exception as e:  # never let the scheduler die
             print(f"Meeting analysis job failed: {e}")
+        try:  # RM client meetings -> summaries in the meeting history graph (Neo4j, see meeting_graph.py)
+            import meeting_graph
+
+            if meeting_graph.enabled():
+                done = meeting_graph.run_due(log=lambda m: print(f"Meeting graph: {m}"))
+                if done.get("stored") or done.get("failed"):
+                    print(f"Meeting graph: {done}")
+        except Exception as e:  # never let the scheduler die
+            print(f"Meeting graph job failed: {e}")
         stop.wait(30 * 60)
 
 

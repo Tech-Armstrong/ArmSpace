@@ -12,6 +12,10 @@ load_dotenv()
 ALIASES = {"granola": "granola_mcp"}
 # Always optional, even if listed in COMPOSIO_TOOLKITS: they must never block sign-in.
 ALWAYS_OPTIONAL = {"granola_mcp"}
+# Apps the server calls itself (Meetings tab, Upcoming, Client Tracker), only through the connection the user
+# confirmed with the web sign-in (auth.verified_accounts). Any other connection under the same id is shown as not
+# connected, so the rail offers "Connect" instead of claiming an app the Meetings tab then refuses.
+CONFIRMED_ONLY = {"granola_mcp", "googlecalendar", "googletasks"}
 
 
 def _slugs(value: str) -> list[str]:
@@ -73,6 +77,8 @@ def toolkit_status(user_id: str) -> list[dict]:
                 connected = account_status(pinned[slug]) == "ACTIVE"
             except Exception:
                 connected = False
+        elif slug in CONFIRMED_ONLY:  # the server only ever uses a connection made through the web sign-in
+            connected = False
         else:
             connected = bool(t and (t.is_no_auth or (t.connection and t.connection.is_active)))
         out.append({

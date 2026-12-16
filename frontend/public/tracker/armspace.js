@@ -171,7 +171,7 @@
     busy = true;
     fetch('/api/tracker/calendar' + (refresh ? '?refresh=1' : ''), { cache: 'no-store', credentials: 'same-origin' })
       .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
-      .then(function (d) { G.status = 'ok'; G.data = d; return G.sync(d); })
+      .then(function (d) { G.status = 'ok'; G.data = d; return (window.ASready || Promise.resolve()).then(function () { return G.sync(d); }); })
       .catch(function () { G.status = 'error'; })
       .then(function () { busy = false; G.loadedAt = Date.now(); dash.draw('meetings'); dash.draw('reminders'); });
   };
@@ -253,6 +253,59 @@
   setTimeout(function () { G.load(false); }, 0);
   document.addEventListener('visibilitychange', function () {  // back to the tab: pick up new calendar entries
     if (document.visibilityState === 'visible' && Date.now() - G.loadedAt > 60000) G.load(true);
+  });
+})();
+
+// ---------------------------------------------------------------------------------------------------------------
+// Granola meetings: the RM's client meetings saved in the meeting history graph (Neo4j, GET /api/tracker/meetings)
+// are logged once each as a conversation (mode Meeting) with the tracker client they were with: the executive
+// summary as "What was discussed", the RM's own commitments as "Next step agreed". So they count as the last
+// connect and move the next follow-up, like a conversation typed in. Each meeting is logged once (remembered in
+// `loggedMeetings`): an entry the RM edits keeps their edits, one they delete stays deleted. A meeting whose
+// client isn't in the tracker yet is logged once they are.
+// ---------------------------------------------------------------------------------------------------------------
+(function () {
+  if (!window.dash || !window.ASkept) return;
+  var busy = false, loadedAt = 0;
+  function trackerClient(m) {
+    var G = window.ASgoogle;
+    return (G && G.client([m.client, m.title].concat(m.people || []).join(' '))) || '';
+  }
+  async function sync(list, notClient) {
+    var res = await Promise.all([claude.use('db'), claude.use('user')]);
+    var base = 'data/users/' + (await res[1].id()) + '/advisor/';
+    // marked "not a client meeting" in the Meetings tab: take out what was logged for it (unless the RM edited it)
+    for (var gone of notClient || []) {
+      for (var r of (dash.data('interactions').data || []).filter(function (x) { return x.granolaId === gone && !x.editedAt; }))
+        await res[0].doc(base + 'interactions/' + r.id).delete();
+      window.ASkept.remove('loggedMeetings', gone);
+    }
+    var interactions = dash.data('interactions').data || [];
+    for (var m of list) {
+      if (window.ASkept.has('loggedMeetings', m.id)) continue;
+      if (interactions.some(function (r) { return r.granolaId === m.id; })) { window.ASkept.add('loggedMeetings', m.id); continue; }
+      var client = trackerClient(m);
+      if (!client) continue;  // not in the tracker (yet)
+      await res[0].collection(base + 'interactions').add({
+        client: client, date: m.date, mode: 'Meeting', outcome: '',
+        discussion: m.summary || m.title, nextStep: m.next_step || '', followUp: '',
+        source: 'Granola', granolaId: m.id, meetingTitle: m.title, savedAt: new Date().toISOString(),
+      });
+      window.ASkept.add('loggedMeetings', m.id);
+    }
+  }
+  function load() {
+    if (busy) return;
+    busy = true;
+    Promise.all([fetch('/api/tracker/meetings', { cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); }), window.ASready])
+      .then(function (both) { var d = both[0]; return d.enabled ? sync(d.meetings || [], d.not_client || []) : null; })
+      .catch(function (e) { console.warn('Granola meetings for the tracker:', e); })
+      .then(function () { busy = false; loadedAt = Date.now(); });
+  }
+  setTimeout(load, 0);
+  document.addEventListener('visibilitychange', function () {  // back to the tab: log meetings saved meanwhile
+    if (document.visibilityState === 'visible' && Date.now() - loadedAt > 60000) load();
   });
 })();
 
@@ -1793,6 +1846,11 @@
       var meta = el('div', 'meta');
       meta.append(el('b', null, window.ADVfmt.date(r.date)), el('span', null, [r.mode, r.outcome].filter(Boolean).join(' · ')));
       if (r.followUp) meta.appendChild(el('span', null, 'Asked follow-up: ' + window.ADVfmt.date(r.followUp)));
+      if (r.granolaId) {
+        var src = el('span', 'as-gsrc', 'Granola meeting');
+        if (r.meetingTitle) src.title = r.meetingTitle;
+        meta.appendChild(src);
+      }
       if (r.editedAt) meta.appendChild(el('span', 'as-edited', 'edited'));
       var acts = el('span', 'as-hist-acts adv-noprint');
       if (editingId !== r.id) {

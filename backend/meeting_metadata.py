@@ -243,17 +243,37 @@ def analyse(meeting: dict, transcript: str, complete: bool, advisor: str) -> dic
 # ---------- which meetings ----------
 def _past_meetings(user_id: str, days: int) -> list[dict]:
     """The RM's Granola meetings in the last `days` days that ended a while ago, with the client they were with."""
+    import upcoming
+
+    today = upcoming._now().date()
+    return client_meetings(user_id, today - timedelta(days=days), today)
+
+
+def client_meetings(user_id: str, from_date: date, to_date: date,
+                    intent: str = "Find the user's client meetings for the firm's internal advisory analytics"
+                    ) -> list[dict]:
+    """The RM's Granola meetings between two dates (inclusive) that started at least SETTLE_MINUTES ago, each with
+    the client or prospect it was with (client_name, client_status, family_id; no client_name = internal meeting).
+    Granola returns at most 100 meetings per request: callers covering many weeks ask in smaller windows.
+    Also used by meeting_graph.py."""
     import clients
     import upcoming
 
     now = upcoming._now()
     listed = upcoming.granola_list(user_id, {
-        "time_range": "custom", "from_date": (now.date() - timedelta(days=days)).isoformat(),
-        "to_date": now.date().isoformat(), "limit": 100, "max_participants": 10,
-        "intent": "Find the user's client meetings for the firm's internal advisory analytics"}) or []
-    meetings = [{"source_id": m["granola_id"], "title": m["title"], "start": m["start"],
+        "time_range": "custom", "from_date": from_date.isoformat(), "to_date": to_date.isoformat(),
+        "limit": 100, "max_participants": 10, "intent": intent}) or []
+    meetings = [{"source_id": m["granola_id"], "title": m["title"], "start": m["start"], "end": m.get("end"),
                  "people": upcoming.people_of(m)}
                 for m in listed if m.get("granola_id") and m["start"] <= now - timedelta(minutes=SETTLE_MINUTES)]
+    return match_clients(user_id, meetings)
+
+
+def match_clients(user_id: str, meetings: list[dict]) -> list[dict]:
+    """Adds client_name, client_status and family_id to each meeting ({title, start, people}) that is with a client
+    on the RM's list or with a prospect the model names; internal meetings get no client_name. Changes the dicts in
+    place and returns the list. Also used by meeting_notes.py for a single meeting."""
+    import clients
 
     doc = clients.load(user_id)
     index = clients.Index(doc["clients"]) if doc else clients.Index([])
@@ -263,7 +283,8 @@ def _past_meetings(user_id: str, days: int) -> list[dict]:
         emails = [e for p in m["people"] for e in clients.EMAIL.findall(p)]
         c = index.find(f"{m['title']} {' '.join(m['people'])}", emails)
         if c:
-            m["client_name"], m["client_status"] = c["name"], c["status"]
+            m["client_name"], m["client_status"], m["family_id"] = c["name"], c["status"], c.get("family_id") or ""
+            m["client_source"] = "list"  # on the RM's client list: certain
         else:
             unmatched.append(d)
     clients._name_outsiders(user_id, unmatched)
@@ -274,6 +295,10 @@ def _past_meetings(user_id: str, days: int) -> list[dict]:
         if name:
             c = index.by_exact_name(name)
             m["client_name"], m["client_status"] = (c["name"], c["status"]) if c else (name, "prospect")
+            m["family_id"] = (c or {}).get("family_id") or ""
+            # named by the model from the title and attendees only: a prospect to confirm from the transcript
+            # (meeting_notes.confirm_client) before it gets the client template or goes into the history
+            m["client_source"] = "list" if c else "named"
     return meetings
 
 

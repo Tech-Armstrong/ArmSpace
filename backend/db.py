@@ -201,6 +201,19 @@ meeting_metadata = Table(
     mysql_charset="utf8mb4",
 )
 
+# The user's own say on whether a Granola meeting was with a client (Meetings tab: "Client meeting" switch), see
+# meeting_notes.py. It beats the automatic matching: the notes use that template, and for a Relationship Manager the
+# meeting is added to / taken out of the meeting history graph and the Client Tracker.
+meeting_overrides = Table(
+    "meeting_overrides", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("meeting_id", Str(64), primary_key=True),  # Granola note id
+    Column("client_meeting", Boolean, nullable=False),
+    Column("client_name", Str(255)),  # who it was with (client_meeting only)
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
 
 # Claude Code work in the EOD (Tech & Automation only), see claude_code.py.
 # Upload keys: one per connected computer. Only the SHA-256 is stored; the key itself lives in the user's

@@ -1,0 +1,27 @@
+{
+  "name": "Standard Meeting Notes",
+  "description": "A standard template for general meetings, focusing on key outcomes and actions.",
+  "sections": [
+    {
+      "title": "Summary",
+      "instruction": "Provide a brief, one-paragraph executive summary of the entire meeting.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Key Decisions",
+      "instruction": "List the most important decisions made during the meeting.",
+      "format": "list"
+    },
+    {
+      "title": "Action Items",
+      "instruction": "List all assigned tasks. If an owner or due date is mentioned, include it; otherwise leave those cells blank. Add a reference transcript snippet and its approximate timestamp for traceability.",
+      "format": "table",
+      "item_format": "| Owner | Task | Due | Reference Segment | Timestamp |\n| --- | --- | --- | --- | --- |"
+    },
+    {
+      "title": "Discussion Highlights",
+      "instruction": "Summarize the main topics of discussion, key arguments, and important insights.",
+      "format": "paragraph"
+    }
+  ]
+}

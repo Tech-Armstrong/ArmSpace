@@ -268,6 +268,9 @@ Granola meetings (toolkit granola_mcp, if connected)
   parts it has and give them in order.
 - For summaries or questions about meetings, use GRANOLA_MCP_GET_MEETINGS (notes and AI summary) or
   GRANOLA_MCP_QUERY_GRANOLA_MEETINGS. Tools marked "Needs a paid Granola plan" may fail on a free plan: say so.
+- If you have the meeting_history tool (Relationship Managers), use it FIRST for past meetings with a client or
+  prospect: it holds a stored summary of each of them. Use Granola only for meetings it doesn't have yet (e.g. one
+  that ended in the last hour) or for a verbatim transcript.
 
 Google Calendar (toolkit googlecalendar: Relationship Managers only, if connected)
 - The user's schedule: GOOGLECALENDAR_EVENTS_LIST with calendarId "primary", timeMin/timeMax as RFC3339 times with
@@ -395,6 +398,20 @@ def about_user(user_id: str) -> str:
     return f"\n\nAbout the user\n- Email: {user_id}{role_line}\n{line}" + (f"\n\n{role_format}" if role_format else "")
 
 
+def _meeting_history_tools(user_id: str) -> list:
+    """meeting_history for Relationship Managers when the meeting graph (Neo4j) is set up; nothing otherwise."""
+    import meeting_graph
+    from auth import get_role
+    from meeting_metadata import RM_ROLE
+
+    if not meeting_graph.enabled():
+        return []
+    try:
+        return meeting_graph.graph_tools(user_id) if get_role(user_id) == RM_ROLE else []
+    except Exception:  # noqa: BLE001 - the assistant works without it
+        return []
+
+
 def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
     """With a user_id, the agent gets long-term memory in memories/<user_id>/AGENTS.md (see memory.py)."""
     memory_opts, user_tools, subagents = {}, [], [RESEARCHER]
@@ -413,6 +430,7 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
         interrupt_on["update_records"] = {"allowed_decisions": ["approve", "reject"], "description": _describe}
         # EOD email with app-fixed recipients; the user always reviews it (approve / decline / add points)
         user_tools += day_mail_tools(user_id, llm) + eod_tools(user_id)  # read the whole day in code, then send
+        user_tools += _meeting_history_tools(user_id)  # RMs: stored client meeting summaries (Neo4j), read-only
         # "edit": the user can change the email in the approval card (e.g. table cells) and send their version
         interrupt_on[EOD_TOOL] = {"allowed_decisions": ["approve", "edit", "reject"], "description": "Send the EOD report"}
     return create_deep_agent(

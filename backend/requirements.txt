@@ -16,3 +16,4 @@ pypdf>=4.0
 openpyxl>=3.1
 python-multipart>=0.0.9
 pyodbc>=5.1          # Azure SQL Database (also needs Microsoft ODBC Driver 18 for SQL Server)
+neo4j>=5.20          # meeting history graph (meeting_graph.py), optional: off without NEO4J_* settings

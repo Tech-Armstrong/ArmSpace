@@ -7,6 +7,7 @@ import Home from "./Home";
 import Dashboard from "./Dashboard";
 import Workbench from "./Workbench";
 import Icon from "./Icon";
+import MeetingView, { DayMeetings } from "./MeetingView";
 import { Ask, MeetingsWelcome, Notice, Reply, Welcome, Working } from "./Messages";
 import NotesPanel from "./NotesPanel";
 import Rail from "./Rail";
@@ -63,6 +64,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [topic, setTopic] = useState({ title: "New conversation", sub: DEFAULT_SUB });
   const [activeDay, setActiveDay] = useState(null);
+  // Meetings tab: what the main pane shows instead of the chat: null (chat) | { kind: "day", iso } | { kind: "meeting", meeting }
+  const [meetingPane, setMeetingPane] = useState(null);
+  const [lastMeeting, setLastMeeting] = useState(null); // for "Back to meeting" after asking about it
   const [text, setText] = useState("");
 
   // panels
@@ -277,6 +281,8 @@ export default function App() {
     startSession(modeRef.current);
     setItems([]);
     setActiveDay(null);
+    setMeetingPane(null);
+    setLastMeeting(null);
     setTopic(freshTopic(modeRef.current));
     setRailOpen(false);
   }
@@ -315,6 +321,7 @@ export default function App() {
       : `${formatDate(start, { weekday: "long", day: "numeric", month: "long" })}, ${clockTime(start)}`;
     setTopic({ title: `Prep · ${m.title}`, sub: when });
     setActiveDay(null);
+    setMeetingPane(null);
     setRailOpen(false);
     send(
       `Prepare me for my upcoming meeting "${m.title}" on ${when} (IST)` +
@@ -352,13 +359,14 @@ export default function App() {
   function summarizeClient(c) {
     setTopic({ title: c.name, sub: c.status === "existing" ? "Existing client" : "Prospect" });
     setActiveDay(null);
+    setMeetingPane(null);
     setRailOpen(false);
     const list = c.meetings.map((m) => `- "${m.title}" on ${new Date(m.start).toLocaleString("en-IN")}` +
       `${m.kind === "upcoming" ? " (upcoming)" : ""}${m.granola_id ? ` [Granola meeting id ${m.granola_id}]` : ""}`);
     send(
       `Summarize my relationship with ${c.name} (${statusWord(c)}${c.family_id ? `, family ID ${c.family_id}` : ""}` +
-        `${c.aum ? `, AUM ${c.aum}` : ""}) from these meetings:\n${list.join("\n")}\n\nUse Granola's notes and ` +
-        `summaries for the past meetings. Give me: what we discussed over time, decisions, open action items with ` +
+        `${c.aum ? `, AUM ${c.aum}` : ""}) from these meetings:\n${list.join("\n")}\n\nUse my stored meeting history ` +
+        `(meeting_history) for the past meetings, and Granola's notes only for meetings it doesn't have yet. Give me: what we discussed over time, decisions, open action items with ` +
         `owners, their concerns or interests, and what to do next${c.meetings.some((m) => m.kind === "upcoming")
           ? ", including how to prepare for the upcoming meeting" : ""}.`,
       `Summarize my meetings with ${c.name}.`,
@@ -368,6 +376,7 @@ export default function App() {
   /** One past meeting from a client folder: Granola's notes and summary. */
   function openClientMeeting(c, m) {
     if (m.kind === "upcoming") { prepMeeting(m); return; }
+    if (m.granola_id) { openMeeting({ granola_id: m.granola_id, title: m.title, start: m.start, people: m.people || [] }); return; }
     const d = new Date(m.start);
     setTopic({ title: m.title, sub: `${c.name} · ${formatDate(d, { day: "numeric", month: "long", year: "numeric" })}` });
     setActiveDay(null);
@@ -375,7 +384,8 @@ export default function App() {
     send(
       `Summarize my Granola meeting "${m.title}" on ${d.toLocaleString("en-IN")}` +
         `${m.granola_id ? ` (meeting id ${m.granola_id})` : ""} with ${c.name} (${statusWord(c)}). Give the ` +
-        `attendees, a short summary, decisions, action items with owners, and follow-ups for the client.`,
+        `attendees, a short summary, decisions, action items with owners, and follow-ups for the client. Use my ` +
+        `stored meeting history (meeting_history) if it has this meeting, otherwise Granola.`,
       `Summarize "${m.title}" with ${c.name}.`,
     );
   }
@@ -440,21 +450,37 @@ export default function App() {
   }
 
   /** Summary of the Granola meetings on one day (iso = YYYY-MM-DD), from the Meetings rail. */
+  /** A day in the Meetings rail: that day's Granola meetings; click one for its notes. */
   function summarizeMeetings(iso) {
     const today = isoDate(new Date());
     const d = fromIso(iso);
-    const long = formatDate(d, { day: "numeric", month: "long", year: "numeric" });
     setTopic({
       title: iso === today ? "Today’s meetings" : `Meetings · ${formatDate(d, { weekday: "short", day: "numeric", month: "short" })}`,
-      sub: long,
+      sub: formatDate(d, { day: "numeric", month: "long", year: "numeric" }),
     });
     setActiveDay(iso);
+    setMeetingPane({ kind: "day", iso });
     setRailOpen(false);
+  }
+
+  /** One Granola meeting's notes (Summary, Action items, Transcript) in the main pane. */
+  function openMeeting(m) {
+    const d = new Date(m.start);
+    setTopic({ title: m.title, sub: `${formatDate(d, { weekday: "short", day: "numeric", month: "short", year: "numeric" })} · ${clockTime(d)}` });
+    setMeetingPane({ kind: "meeting", meeting: m });
+    setLastMeeting(m);
+    setRailOpen(false);
+  }
+
+  /** "Ask about this meeting": the question goes to the assistant, with the meeting it is about. */
+  function askAboutMeeting(m, question) {
+    const d = new Date(m.start);
+    setMeetingPane(null);
+    setTopic({ title: `About · ${m.title}`, sub: formatDate(d, { day: "numeric", month: "long", year: "numeric" }) });
     send(
-      `Summarize all my Granola meetings on ${long} (${iso}). For each meeting give the title, time (IST), attendees, ` +
-        `a short summary, the decisions made and the action items with owners. If there were no meetings that day, ` +
-        `say so in one line.`,
-      `Summarize my meetings on ${long}.`,
+      `About my meeting "${m.title}" on ${d.toLocaleString("en-IN")} (Granola meeting id ${m.granola_id}): ${question}\n\n` +
+        `Use my stored meeting history (meeting_history) if it has this meeting, otherwise Granola's notes and transcript for it.`,
+      question,
     );
   }
 
@@ -681,13 +707,29 @@ export default function App() {
               <span id="stageTitle">{topic.title}</span>
               <span className="stage-sub">{topic.sub}</span>
             </div>
+            {meetings && !meetingPane && lastMeeting && (
+              <button className="btn btn-quiet btn-sm back-to-meeting" type="button" onClick={() => openMeeting(lastMeeting)}>
+                <Icon name="back" />
+                <span>Back to meeting</span>
+              </button>
+            )}
             <button className="btn btn-quiet btn-sm" type="button" onClick={() => setNotesOpen((o) => !o)}>
               <span>Notes</span>
               {openTodos > 0 && <span className="count">{openTodos}</span>}
             </button>
           </header>
 
-          <div className="thread" ref={threadRef}>
+          {meetings && meetingPane && (
+            <div className="mtg-pane">
+              <div className="mtg-pane-inner">
+                {meetingPane.kind === "day"
+                  ? <DayMeetings iso={meetingPane.iso} onOpen={openMeeting} />
+                  : <MeetingView key={meetingPane.meeting.granola_id} meeting={meetingPane.meeting} busy={busy} onAsk={askAboutMeeting} />}
+              </div>
+            </div>
+          )}
+
+          <div className="thread" ref={threadRef} hidden={Boolean(meetings && meetingPane)}>
             <div className="thread-inner">
               {items.length === 0 && (meetings ? (
                 <MeetingsWelcome
@@ -725,6 +767,7 @@ export default function App() {
 
           <form
             className="composer"
+            hidden={Boolean(meetings && meetingPane)}
             onSubmit={(e) => {
               e.preventDefault();
               send(text);

@@ -72,7 +72,8 @@ def day_activity(user_id: str, first: str, last: str) -> dict:
     on = lambda d: bool(d) and first <= str(d)[:10] <= last  # noqa: E731
     items = []
     for r in data.get("interactions") or []:
-        if on(r.get("date")):
+        # a Granola meeting the tracker logged by itself is already in the EOD as that meeting
+        if on(r.get("date")) and not r.get("granolaId"):
             items.append({"kind": "conversation logged", "client": r.get("client"), "date": r.get("date"),
                           "mode": r.get("mode"), "outcome": r.get("outcome"), "discussed": r.get("discussion"),
                           "next_step": r.get("nextStep"), "follow_up_date": r.get("followUp")})

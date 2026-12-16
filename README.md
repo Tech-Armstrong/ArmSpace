@@ -324,6 +324,31 @@ python backend/meeting_metadata.py show <meeting_id>                     # one s
 ```
 Granola labels speakers by audio source ("Microphone" = the advisor's device, "System audio" = the call), not by person, so talk ratios are estimates and `speaker_diarization_available` is false. To change the schema, edit or add a file in `backend/schemas/` and point `SCHEMA_PATH` at it; the checker follows whatever the schema says.
 
+## Meeting history graph (Neo4j, Relationship Managers)
+Every Relationship Manager's Granola meetings with a client or prospect are summarized once and kept in a Neo4j graph, so each client's history keeps growing (`backend/meeting_graph.py`):
+
+```
+(:User {id})-[:HAS_MEETING]->(:Meeting {id, title, start, end, summary, overview, key_points, products_discussed,
+                                        client_concerns, decisions, action_items, follow_up, ...})
+(:Meeting)-[:WITH_CLIENT]->(:Client {key, name, status, family_id})
+(:Person {key, email, name})-[:ATTENDED]->(:Meeting)
+```
+- **User** is the RM (sign-in email). **Meeting** is one Granola meeting (its note id). **Client** is the investor or prospect, keyed by the master list's FAMILY ID or else the normalized name, so every meeting with them hangs off one node even when they were only named in the title. **Person** is each attendee (email, or name when there's no email); the RM is the User node.
+- Which meetings count and who the client is come from the same matching as the client folders (`meeting_metadata.client_meetings`). Internal meetings and meetings without a transcript are left out. The model writes the summary from the **full transcript**: overview, key points, products discussed, client concerns, decisions, action items (owner, due) and follow-up.
+- It runs by itself every 30 minutes for the last 3 days (a meeting is picked up 45 minutes after it starts). Stored meetings aren't summarized again; failed ones are retried.
+- The assistant gets a read-only `meeting_history` tool (RMs only) and uses it first for questions about past client meetings and for the client folders. It only ever reads the signed-in RM's own meetings; the generic database tools can't reach Neo4j.
+
+**Setup**
+1. Create an instance at https://console.neo4j.io (AuraDB; Free for testing, Professional for production) and save its credentials.
+2. In `backend/.env` (and in App Service -> Environment variables for the live app): `NEO4J_URI=neo4j+s://<id>.databases.neo4j.io`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`. Without them the feature is off.
+3. Create the constraints, then backfill:
+   ```bash
+   python backend/meeting_graph.py schema                     # constraints + index, and node/relationship counts
+   python backend/meeting_graph.py backfill --days 90         # every RM with Granola (or --user <email>, --redo)
+   python backend/meeting_graph.py list --user <rm email>     # what's stored
+   ```
+In Neo4j Browser, `CALL db.schema.visualization()` shows the model, and e.g. `MATCH (u:User {id: $rm})-[:HAS_MEETING]->(m)-[:WITH_CLIENT]->(c:Client) WHERE c.name CONTAINS 'Mehta' RETURN m ORDER BY m.start DESC` one client's history.
+
 ## Daily and monthly summaries
 Each person's email is summarized per day and consolidated per month, in MySQL:
 

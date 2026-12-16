@@ -392,8 +392,14 @@ class Index:
 NAME_PROMPT = """These are meetings of {user}, a Relationship Manager at a wealth / investment firm whose own email
 domain is @{domain}. For each meeting, name the CLIENT or PROSPECT the meeting is with: the outside person, family
 or company (not colleagues at @{domain}, not tools like Zoom or Granola). Use the person's proper name as written
-(e.g. "Ravi Shah", "Mehta Family", "ABC Pvt Ltd"). Use null for internal meetings (only colleagues), webinars,
-events, or when you can't tell.
+(e.g. "Ravi Shah", "Mehta Family", "ABC Pvt Ltd").
+A client or prospect is someone whose OWN money, investments or financial plan the firm advises on or offers to
+manage. Use null for everything else:
+- internal meetings: only colleagues, or only first names with no outside email (e.g. "Check-in with Rahul",
+  "Portfolio logic with Manju" are colleagues unless the title says it is a client review);
+- vendors, software or data providers, product demos, partners, agencies, recruiters, interviews, trainings,
+  webinars, events;
+- when you can't tell.
 
 Reply with JSON only: {{"names": {{"<meeting key>": "<name or null>", ...}}}}"""
 

@@ -41,6 +41,20 @@ async function get(path, ms) {
   return res.json();
 }
 
+/** GET that reports the server's own message (e.g. "Granola isn't connected") instead of a generic one. */
+async function getStrict(path, ms) {
+  let res;
+  try {
+    res = await fetchWithin(path, { cache: "no-store" }, ms);
+  } catch (e) {
+    if (e?.name === "AbortError") throw Object.assign(new Error("The server is taking too long to answer."), { timeout: true });
+    throw new Error("Can't reach the server. Check that `python server.py` is running.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
+  return data;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Try `call` up to `times` times when it times out or can't reach the server (not when the server says no). */
@@ -153,6 +167,18 @@ export const api = {
   // -> { loaded, file, count, total, rm_names, existing, prospects, sources,
   //      folders: { existing: [{ name, status, in_list, email, aum, family_id, meetings: [...] }], prospects: [...] } }
   clients: (refresh) => get(`/api/clients${refresh ? "?refresh=1" : ""}`),
+  // Meetings tab. A day's Granola meetings -> { date, meetings: [{ granola_id, title, start, end, people }] }
+  meetingsOfDay: (iso) => getStrict(`/api/meetings/day?date=${iso}`, 60000),
+  // One meeting's notes (saved ones at once, new ones in 30-90 s) -> { meeting, template, markdown, entities, topics,
+  //   sentiment, duration_seconds, saved, generated_at } or { meeting, error: "no_transcript", message }
+  // classify (optional): { client_meeting: true, client_name } or { client_meeting: false }: the user's own say,
+  // remembered by the server, after which the notes are written again with that template
+  meetingNotes: (m, refresh = false, classify = null) => post("/api/meetings/notes", {
+    granola_id: m.granola_id, title: m.title, start: m.start, end: m.end || null, people: m.people || [], refresh,
+    ...(classify || {}),
+  }, 300000),
+  // -> { segments: [{ seconds, ts, speaker, text }], complete }
+  meetingTranscript: (id) => getStrict(`/api/meetings/transcript?id=${encodeURIComponent(id)}`, 120000),
   // Tech & Automation only: Claude Code sessions in the EOD.
   // -> { connected, computers: [{ machine, connected_at, last_used_at }], last_upload_at, sessions_today }
   claudeCode: () => get("/api/claude-code"),

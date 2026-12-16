@@ -245,6 +245,18 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     },
   };
   var user = { id: function () { return Promise.resolve('me'); } };  // the server knows who is signed in
+  // Lists kept in the tracker next to the collections (saved with it), e.g. `loggedMeetings`: the saved Granola
+  // meetings already logged as conversations, so one the RM deletes isn't logged again.
+  var loaded;  // ASready: resolves once the tracker has been read from the server (code that adds rows waits for it)
+  window.ASready = new Promise(function (resolve) { loaded = resolve; });
+  window.ASkept = {
+    has: function (key, v) { return Array.isArray(store[key]) && store[key].indexOf(v) >= 0; },
+    add: function (key, v) { if (!Array.isArray(store[key])) store[key] = []; store[key].push(v); save(); },
+    remove: function (key, v) {
+      var i = Array.isArray(store[key]) ? store[key].indexOf(v) : -1;
+      if (i >= 0) { store[key].splice(i, 1); save(); }
+    },
+  };
   window.claude = { use: function (name) { return Promise.resolve(name === 'db' ? db : name === 'user' ? user : null); } };
 
   // ---- Toolbar: backup, restore, CSV, reset --------------------------------
@@ -286,7 +298,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     });
     status('Loading your tracker…');
     load().then(function () {
-      started = true; renderAll();
+      started = true; renderAll(); loaded();
       var n = (store.clients || []).length;
       status(n ? 'Loaded ' + n + ' clients'
                : 'Your tracker is empty · use "Restore backup" to bring in an export (tracker-data.json)');

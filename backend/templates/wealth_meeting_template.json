@@ -1,0 +1,67 @@
+{
+  "name": "Wealth Management Client Meeting",
+  "description": "Advisory meeting template for wealth management client interactions. Captures human-readable summary for CRM alongside structured data for analytics. Designed for Indian HNI/family office advisory context.",
+  "version": "wealth_meeting_v1",
+  "layer": "human_readable",
+  "sections": [
+    {
+      "title": "Meeting Metadata",
+      "instruction": "Extract: meeting date (YYYY-MM-DD), approximate duration in minutes, meeting modality (in-person / video / phone), advisor name, client name. Format as key-value pairs.",
+      "format": "string"
+    },
+    {
+      "title": "Attendees",
+      "instruction": "List all participants with their role. Example: Advisor Name (Investment Solutions Manager), Client Name (Client), Third Party Name (CA / Family Member / Other) if present.",
+      "format": "list"
+    },
+    {
+      "title": "Executive Summary",
+      "instruction": "Write a concise 2-3 sentence summary of the meeting. Cover: what was the primary purpose of the meeting, what was the key outcome or decision, and what is the most important next step. Write in third person, professional tone.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Client Financial Context",
+      "instruction": "Summarise any client financial context mentioned or confirmed during the meeting — portfolio size, risk profile, investment horizon, retirement timeline, external assets (PPF/EPF/FD), monthly SIP amount, or life goals discussed. Only include what was explicitly mentioned in this meeting. Do not infer.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Portfolio Actions Discussed",
+      "instruction": "List every portfolio action discussed — exits, new additions, SIP changes, reallocation suggestions, holds confirmed. For each action capture the fund name, action type, and whether the client agreed, deferred, or rejected it.",
+      "format": "list",
+      "item_format": "| **Fund / Asset** | **Action** | **Rationale Mentioned** | **Client Decision** |\n| --- | --- | --- | --- |"
+    },
+    {
+      "title": "Key Decisions",
+      "instruction": "List the firm decisions made in this meeting — things both parties explicitly agreed on. Do not include items that were discussed but deferred or pending.",
+      "format": "list"
+    },
+    {
+      "title": "Disclosures & Suitability",
+      "instruction": "List every risk, limitation, tradeoff, or suitability consideration the advisor explicitly communicated to the client. Examples: downside capture limitations, momentum cold period risk, drawdown duration, LTCG tax implications, liquidity constraints. If none were made, write 'No explicit disclosures recorded in this meeting.'",
+      "format": "list",
+      "item_format": "| **Disclosure** | **Related Fund / Topic** |\n| --- | --- |"
+    },
+    {
+      "title": "Advisor Commitments",
+      "instruction": "List every deliverable or follow-up action the advisor committed to in this meeting with due date if mentioned.",
+      "format": "list",
+      "item_format": "| **Advisor** | **Commitment** | **Due Date** |\n| --- | --- | --- |"
+    },
+    {
+      "title": "Client Commitments",
+      "instruction": "List every action the client agreed to take — reviewing documents, providing information, executing transactions, confirming decisions. If none, write 'No client commitments recorded.'",
+      "format": "list",
+      "item_format": "| **Client** | **Commitment** | **Due Date** |\n| --- | --- | --- |"
+    },
+    {
+      "title": "Discussion Highlights",
+      "instruction": "Summarise the main topics discussed in the meeting. Cover key questions the client raised, concerns expressed, market or product topics covered, and any significant moments in the conversation. Write as a flowing paragraph, not bullet points. Capture the tone and nature of the discussion, not just the facts.",
+      "format": "paragraph"
+    },
+    {
+      "title": "Next Review",
+      "instruction": "State the agreed next meeting or follow-up date and modality if discussed. If not explicitly agreed, write 'Not scheduled in this meeting.'",
+      "format": "string"
+    }
+  ]
+}
