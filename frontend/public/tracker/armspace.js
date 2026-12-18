@@ -814,6 +814,7 @@
     var cur = Object.assign({}, rows[0] || {});
     delete cur.id;
     cur.client = name; cur[field] = value; cur.savedAt = new Date().toISOString();
+    if (field === 'sip' || field === 'aum') { cur[field + 'AsOf'] = cur.savedAt.slice(0, 10); cur[field + 'Source'] = 'Entered by hand'; }
     await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/clients/' + F.slug(name)).set(cur);
   }
   function editable(box, name, field, value, what) {
@@ -895,8 +896,8 @@
     // key figures
     var figs = el('div', 'cp-stats');
     figs.append(
-      stat('AUM', r.aum ? F.inrSym(r.aum) : ''),
-      editable(stat('SIP / month', r.sip ? F.inrSym(r.sip) : ''), r.client, 'sip', r.sip, 'SIP'),
+      stat('AUM', r.aum ? F.inrSym(r.aum) : '', r.aumAsOf ? 'As of ' + F.date(r.aumAsOf) : ''),
+      editable(stat('SIP / month', r.sip ? F.inrSym(r.sip) : '', r.sipAsOf ? 'As of ' + F.date(r.sipAsOf) : ''), r.client, 'sip', r.sip, 'SIP'),
       editable(stat('Additional SIP / month', r.addSip ? F.inrSym(r.addSip) : '', r.addSip ? 'Pitched or agreed' : ''),
         r.client, 'addSip', r.addSip, 'additional SIP'),
       stat('Last connect', r.lastConnect ? F.date(r.lastConnect) : '', r.lastMode || ''));
@@ -1182,6 +1183,9 @@
     big.append(el('span', 'lg-aum-lbl', 'Assets under management'), el('span', 'lg-aum-val', inrShort(x.aum)));
     var exact = el('span', 'lg-aum-exact', window.ADVfmt ? window.ADVfmt.inrSym(x.aum) : '');
     big.append(exact);
+    var asOf = (dash.data('details').data || []).reduce(function (m, d) {
+      return d.aumSource === 'Investor report' && d.aumAsOf > m ? d.aumAsOf : m; }, '');
+    if (asOf && window.ADVfmt) big.append(el('span', 'lg-aum-exact', 'From the investor report of ' + window.ADVfmt.date(asOf)));
     var list = el('dl', 'lg-figs');
     [['Monthly SIP', inrShort(x.sip)], ['Clients', String(x.clients || 0)]].forEach(function (f) {
       var r = el('div', 'lg-fig');
@@ -1380,7 +1384,7 @@
     var table = el('div', 'cl-table' + (pros ? ' cl-table-p' : ''));
     var th = el('div', 'cl-tr cl-th');
     (pros ? ['Prospect', 'Status', 'Interested in', 'Mobile', 'Next follow-up', '', '']
-      : ['Client', 'Stage', 'Client since', 'AUM', 'Next follow-up']).forEach(function (t) { th.append(el('span', null, t)); });
+      : ['Client', 'AUM', 'SIP / month', 'Next follow-up']).forEach(function (t) { th.append(el('span', null, t)); });
     table.append(th);
     rows.forEach(function (r) {
       var d = details(r.client);
@@ -1399,7 +1403,7 @@
         ob.addEventListener('click', function (e) { e.stopPropagation(); onboard(r.client, ob); });
         tr.append(name, el('span', null, d.prospectStatus || 'New'), el('span', null, d.interest || '—'), el('span', null, r.mobile || '—'), next, edit, ob);
       } else {
-        tr.append(name, el('span', null, r.stage || '—'), el('span', null, d.onboarded || '—'), el('span', 'cl-num', INR(r.aum)), next);
+        tr.append(name, el('span', 'cl-num', INR(r.aum)), el('span', 'cl-num', INR(r.sip)), next);
       }
       var open = function () { window.ADVselect(r.client, true); };
       tr.addEventListener('click', open);
@@ -1876,4 +1880,202 @@
       ul.appendChild(li);
     });
   });
+})();
+
+// ---- Update AUM / SIP from the back office's reports (.xlsx) -------------------------------------------------------
+// More -> "Update AUM / SIP from report": pick the Investor Report (AUM) or the SIP Investor Report (total SIP per
+// investor), see what would change (nothing is saved yet), then Apply. The server reads which report it is, matches
+// each investor to a client in this RM's own tracker and saves the figures (backend/investor_report.py); the page then
+// reloads the tracker so every card and total shows them.
+(function () {
+  var btn = document.getElementById('trk-aum');
+  if (!btn) return;
+  var URL_ = '/api/tracker/investor-report';
+  var F = function () { return window.ADVfmt; };
+  var inr = function (v) { return F() ? F().inrSym(v || 0) : String(v || 0); };
+  var day = function (s) { return s && F() ? F().date(s) : ''; };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  var picker = el('input');
+  picker.type = 'file';
+  picker.accept = '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  picker.hidden = true;
+  document.body.append(picker);
+  btn.addEventListener('click', function () { picker.value = ''; picker.click(); });
+
+  var dlg = el('dialog', 'ir-dlg');
+  dlg.setAttribute('aria-labelledby', 'ir-title');
+  document.body.append(dlg);
+  dlg.addEventListener('cancel', function (e) { if (dlg.dataset.busy === '1') e.preventDefault(); });
+
+  async function send(file, apply, opts) {
+    opts = opts || {};
+    var body = new FormData();
+    body.append('file', file);
+    var q = '?apply=' + !!apply + '&add_new=' + !!opts.addNew + '&zero_missing=' + !!opts.zeroMissing;
+    var r = await fetch(URL_ + q, { method: 'POST', body: body, credentials: 'same-origin' });
+    var out = await r.json().catch(function () { return {}; });
+    if (!r.ok) throw new Error(out.detail || ('The report could not be read (' + r.status + ').'));
+    return out;
+  }
+
+  function shell(title, sub) {
+    dlg.replaceChildren();
+    var h = el('h2', null, title);
+    h.id = 'ir-title';
+    dlg.append(h, el('p', 'ir-sub', sub));
+    return dlg;
+  }
+
+  picker.addEventListener('change', async function () {
+    var file = picker.files && picker.files[0];
+    if (!file) return;
+    shell('Update from back-office report', file.name).append(el('p', 'ir-wait', 'Reading the report…'));
+    if (!dlg.open) dlg.showModal();
+    try { show(file, await send(file, false)); } catch (e) { fail(file, e.message); }
+  });
+
+  function fail(file, msg) {
+    shell('Update from back-office report', file.name).append(el('p', 'ir-warn is-bad', msg), actions(null));
+  }
+
+  function actions(onApply, label) {
+    var row = el('div', 'ir-acts');
+    var msg = el('span', 'ir-msg');
+    msg.setAttribute('role', 'status');
+    if (onApply) {
+      var go = el('button', 'adv-btn', label || 'Apply');
+      go.type = 'button';
+      go.addEventListener('click', function () { onApply(go, msg); });
+      row.append(go);
+    }
+    var cancel = el('button', 'adv-btn ghost', onApply ? 'Cancel' : 'Close');
+    cancel.type = 'button';
+    cancel.addEventListener('click', function () { dlg.close(); });
+    row.append(cancel, msg);
+    return row;
+  }
+
+  function line(list, text, extra) {
+    var li = el('li', null, text);
+    if (extra) li.append(extra);
+    list.append(li);
+    return li;
+  }
+
+  function names(items, fmt) {
+    var d = el('details', 'ir-names');
+    d.append(el('summary', null, 'Show'));
+    var ul = el('ul');
+    items.forEach(function (x) { ul.append(el('li', null, fmt(x))); });
+    d.append(ul);
+    return d;
+  }
+
+  function check(text, on) {
+    var box = el('input');
+    box.type = 'checkbox';
+    box.checked = !!on;
+    var lab = el('label', 'ir-check');
+    lab.append(box, document.createTextNode(' ' + text));
+    return { box: box, label: lab };
+  }
+
+  function show(file, p) {
+    var L = p.label, sip = p.kind === 'sip';
+    var box = shell(sip ? 'Update SIP from SIP investor report' : 'Update AUM from investor report',
+      file.name + (p.report_date ? ' · report date ' + day(p.report_date) : '') + ' · ' + plural(p.investors, 'investor', 'investors'));
+    if (sip) box.append(el('p', 'ir-note-p', 'Each client’s SIP becomes the total of all their SIPs in the report.'));
+    var matched = p.updated.length + p.unchanged;
+    if (p.investors && p.match_rate < 0.5) {
+      box.append(el('p', 'ir-warn is-bad', 'Only ' + matched + ' of the ' + p.investors + ' investors in this report are in ' +
+        'your tracker. Check that this is your own report before you apply it.'));
+    }
+    if (p.older_than_last) {
+      box.append(el('p', 'ir-warn', 'This report (' + day(p.report_date) + ') is older than the one you applied last (' +
+        day(p.last_report_date) + '). Applying it puts the older figures back.'));
+    }
+
+    var ul = el('ul', 'ir-sum');
+    line(ul, p.updated.length ? plural(p.updated.length, 'client gets', 'clients get') + ' a new ' + L
+      : 'No ' + L + ' figures change');
+    if (p.unchanged) line(ul, plural(p.unchanged, 'client is', 'clients are') + ' already up to date');
+    if (p.converted.length) line(ul, plural(p.converted.length, 'prospect now has', 'prospects now have') + ' ' + L +
+      ' and becomes an existing client', names(p.converted, String));
+    var add = null, zero = null;
+    if (p.new.length) {
+      add = check('Add them to my client list', p.match_rate >= 0.5);
+      line(ul, plural(p.new.length, 'investor isn’t', 'investors aren’t') + ' in your tracker (' + inr(p.total_new) + ')',
+        names(p.new, function (x) { return x.name + ' · ' + inr(x.value); })).append(add.label);
+    }
+    if (p.missing_with_value.length) {
+      zero = check(sip ? 'Their SIPs have stopped: set their SIP to ₹0' : 'Set their AUM to ₹0', false);
+      line(ul, plural(p.missing_with_value.length, 'client has', 'clients have') + ' a ' + L + ' in your tracker but ' +
+        (p.missing_with_value.length === 1 ? 'isn’t' : 'aren’t') + ' in this report (' + inr(p.total_missing) + ')',
+        names(p.missing_with_value, function (x) { return x.client + ' · ' + inr(x.value); })).append(zero.label);
+    }
+    var others = p.missing.length - p.missing_with_value.length;
+    if (others > 0) line(ul, plural(others, 'other client isn’t', 'other clients aren’t') + ' in this report' +
+      (sip ? ' (no SIP recorded for them, nothing changes)' : ': their AUM stays as it is'),
+      names(p.missing.filter(function (c) { return !p.missing_with_value.some(function (x) { return x.client === c; }); }), String));
+    if (p.unclear.length) line(ul, plural(p.unclear.length, 'investor was', 'investors were') + ' left alone because the match is unclear',
+      names(p.unclear, function (x) { return x.name + ': ' + x.reason; }));
+    if (p.skipped.length) line(ul, plural(p.skipped.length, 'row was', 'rows were') + ' skipped',
+      names(p.skipped, function (x) { return x.name + ': ' + x.reason; }));
+    box.append(ul);
+
+    var total = el('p', 'ir-total');
+    var paint = function () {
+      var after = p.total_after + (add && add.box.checked ? p.total_new : 0) - (zero && zero.box.checked ? p.total_missing : 0);
+      total.textContent = (sip ? 'Total monthly SIP: ' : 'Total AUM: ') + inr(p.total_before) + ' → ' + inr(after);
+    };
+    paint();
+    [add, zero].forEach(function (c) { if (c) c.box.addEventListener('change', paint); });
+    box.append(total);
+
+    if (p.updated.length) {
+      var d = el('details', 'ir-changes');
+      d.append(el('summary', null, 'See the ' + plural(p.updated.length, 'change', 'changes')));
+      var wrap = el('div', 'ir-table');
+      var t = el('table');
+      var head = el('tr');
+      ['Client', 'Now', 'From report', 'Change'].forEach(function (h, i) { head.append(el('th', i ? 'num' : null, h)); });
+      var thead = el('thead');
+      thead.append(head);
+      t.append(thead);
+      var tb = el('tbody');
+      p.updated.forEach(function (x) {
+        var tr = el('tr');
+        var name = el('td', null, x.client);
+        if (sip) name.append(el('span', 'ir-note', ' · ' + plural(x.count, 'SIP', 'SIPs')));
+        if (x.matched_by === 'mobile') name.append(el('span', 'ir-note', ' (matched by mobile: ' + x.report_name + ')'));
+        var diff = x.new - x.old;
+        tr.append(name, el('td', 'num', inr(x.old)), el('td', 'num', inr(x.new)),
+          el('td', 'num ' + (diff < 0 ? 'is-down' : 'is-up'), (diff < 0 ? '−' : '+') + inr(Math.abs(diff))));
+        tb.append(tr);
+      });
+      t.append(tb);
+      wrap.append(t);
+      d.append(wrap);
+      box.append(d);
+    }
+
+    var nothing = !p.updated.length && !p.converted.length && !p.new.length && !p.missing_with_value.length;
+    box.append(actions(nothing ? null : async function (go, msg) {
+      go.disabled = true; go.textContent = 'Saving…'; dlg.dataset.busy = '1'; msg.textContent = '';
+      try {
+        if (window.AStracker) await window.AStracker.idle();  // the page's own unsaved changes go first
+        var res = await send(file, true, { addNew: add && add.box.checked, zeroMissing: zero && zero.box.checked });
+        if (window.AStracker) await window.AStracker.reload();
+        var bits = [plural(res.updated, 'client', 'clients') + ' updated'];
+        if (res.added) bits.push(res.added + ' added');
+        if (res.zeroed) bits.push(res.zeroed + ' set to ₹0');
+        if (window.AStracker) window.AStracker.status(res.label + ' from the report of ' + day(res.report_date) + ': ' + bits.join(', '));
+        dlg.dataset.busy = ''; dlg.close();
+      } catch (e) {
+        dlg.dataset.busy = ''; go.disabled = false; go.textContent = 'Try again'; msg.textContent = e.message;
+      }
+    }, 'Apply'));
+  }
 })();

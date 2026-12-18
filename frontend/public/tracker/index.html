@@ -128,6 +128,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
   }
   // Saves the whole tracker, at most one request at a time; changes made meanwhile are saved right after.
   function flush() {
+    saveTimer = 0;
     if (saving) { pending = true; return; }
     saving = true; pending = false; status('Saving…');
     fetch('/api/tracker', {
@@ -257,6 +258,17 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
       if (i >= 0) { store[key].splice(i, 1); save(); }
     },
   };
+  // For changes the server makes itself (investor report AUM): finish saving first, then read the result back.
+  window.AStracker = {
+    idle: function () {
+      if (saveTimer) { clearTimeout(saveTimer); flush(); }
+      return new Promise(function (done) {
+        (function wait() { if (saving || pending || saveTimer) setTimeout(wait, 150); else done(); })();
+      });
+    },
+    reload: function () { return load().then(function () { renderAll(); }); },
+    status: status,
+  };
   window.claude = { use: function (name) { return Promise.resolve(name === 'db' ? db : name === 'user' ? user : null); } };
 
   // ---- Toolbar: backup, restore, CSV, reset --------------------------------
@@ -312,6 +324,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
   <span class="sp"></span>
   <button id="trk-backup" title="Download all your data as a JSON file">Download backup</button>
   <label class="btn" title="Load a backup JSON file">Restore backup<input type="file" id="trk-restore" accept=".json,application/json"></label>
+  <button id="trk-aum" title="Upload the Investor Report (AUM) or the SIP Investor Report (.xlsx) to update every client's figures">Update AUM / SIP from report</button>
   <button id="trk-csv" title="Download the client list with status as CSV (opens in Excel)">Export clients CSV</button>
   <button id="trk-reset" title="Load the latest saved version from ArmSpace">Reload</button>
 </div>
@@ -632,7 +645,7 @@ dash.calc('book', {
       return {
         client: c.client, mobile: c.mobile || '', stage: d.stage || '', priority: d.priority || '', onboarded: d.onboarded ? String(d.onboarded) : '',
         prospect: d.category === 'prospect',
-        aum: Number(d.aum) || 0, sip: Number(d.sip) || 0, addSip: Number(d.addSip) || 0,
+        aum: Number(d.aum) || 0, aumAsOf: d.aumAsOf || '', sip: Number(d.sip) || 0, sipAsOf: d.sipAsOf || '', addSip: Number(d.addSip) || 0,
         lastReview, nextReview, reviewDays: rd, reviewStatus,
         lastConnect: l ? l.date : null, lastMode: l ? (l.mode || '') : '', lastOutcome: l ? (l.outcome || '') : '',
         lastDiscussion: l ? (l.discussion || '') : '', nextStep: l ? (l.nextStep || '') : '',
@@ -1188,7 +1201,13 @@ dash.draw('history', (ul) => {
   $('#d-save').forEach((btn) => btn.addEventListener('click', () => {
     const rv = getVal('#d-review');
     if (!okDate(rv)) { show('#d-msg', false); window.ADVnote('d-msg', 'Please enter a valid review date.'); return; }
-    saveDetails({ stage: getVal('#d-stage'), priority: getVal('#d-priority'), aum: num(getVal('#d-aum')), sip: num(getVal('#d-sip')), addSip: num(getVal('#d-addsip')), lastReview: rv, ...(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).lastReview !== rv ? { reviewDue: '' } : {}) }, btn);
+    const curAum = Number(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).aum) || 0;
+    const aumNow = num(getVal('#d-aum'));
+    const curSip = Number(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).sip) || 0;
+    const sipNow = num(getVal('#d-sip')), handDay = new Date().toISOString().slice(0, 10);
+    const aumStamp = { ...(aumNow !== curAum ? { aumAsOf: handDay, aumSource: 'Entered by hand' } : {}),
+      ...(sipNow !== curSip ? { sipAsOf: handDay, sipSource: 'Entered by hand' } : {}) };
+    saveDetails({ ...aumStamp, stage: getVal('#d-stage'), priority: getVal('#d-priority'), aum: aumNow, sip: num(getVal('#d-sip')), addSip: num(getVal('#d-addsip')), lastReview: rv, ...(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).lastReview !== rv ? { reviewDue: '' } : {}) }, btn);
   }));
   // Meetings
   window.ADVcloseMeeting = async (m, status, btn) => {

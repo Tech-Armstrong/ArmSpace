@@ -582,6 +582,29 @@ async def tracker_meetings(request: Request):
     return {"enabled": True, "meetings": feed, "not_client": [k for k, v in said.items() if not v["client_meeting"]]}
 
 
+@app.post("/api/tracker/investor-report")
+async def tracker_investor_report(request: Request, file: UploadFile = File(...), apply: bool = False,
+                                  add_new: bool = False, zero_missing: bool = False):
+    """RM only: update client AUM or SIP in their own Client Tracker from the back office's Investor Report or SIP
+    Investor Report (.xlsx; the kind is read from the file). apply=false: preview what would change; apply=true: save
+    it (add_new: also add investors not in the tracker; zero_missing: set clients missing from the report to 0)."""
+    import investor_report
+
+    user_id = await _rm_user(request, "The Client Tracker")
+    content = await file.read(investor_report.MAX_BYTES + 1)
+    if len(content) > investor_report.MAX_BYTES:
+        raise HTTPException(400, "The report is larger than 5 MB.")
+    try:
+        if not apply:
+            return await run_in_threadpool(investor_report.preview, user_id, content)
+        return await run_in_threadpool(investor_report.apply, user_id, content, file.filename, add_new,
+                                     zero_missing)
+    except investor_report.BadReport as e:
+        raise HTTPException(400, str(e)) from e
+    except tracker.Conflict as e:
+        raise HTTPException(409, "Your tracker kept changing while the report was applied. Please try again.") from e
+
+
 # ---------- Claude Code (Tech & Automation): see claude_code.py ----------
 async def _tech_user(request: Request) -> str:
     user_id = current_user(request)
