@@ -937,6 +937,18 @@ async def meeting_notes_view(request: Request):
         raise HTTPException(502, f"Couldn't write the notes just now ({type(e).__name__}). Try again.") from None
 
 
+@app.get("/api/meetings/client-names")
+async def meeting_client_names(request: Request):
+    """Suggestions for the Meetings tab's "Change client" box: for an RM, the names on their part of the client list
+    and in their Client Tracker; for anyone else, none."""
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    if await run_in_threadpool(auth.get_role, user_id) != RM_ROLE:
+        return {"names": []}
+    return {"names": await run_in_threadpool(clients.client_names, user_id)}
+
+
 @app.get("/api/meetings/transcript")
 async def meeting_transcript(request: Request, id: str):
     """The Transcript tab: one meeting's whole transcript from Granola, as segments (never stored)."""

@@ -178,6 +178,7 @@ export const api = {
     ...(classify || {}),
   }, 300000),
   // -> { segments: [{ seconds, ts, speaker, text }], complete }
+  meetingClientNames: () => get("/api/meetings/client-names"),
   meetingTranscript: (id) => getStrict(`/api/meetings/transcript?id=${encodeURIComponent(id)}`, 120000),
   // Tech & Automation only: Claude Code sessions in the EOD.
   // -> { connected, computers: [{ machine, connected_at, last_used_at }], last_upload_at, sessions_today }

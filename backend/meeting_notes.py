@@ -421,6 +421,34 @@ def section(markdown: str, *titles: str) -> str:
     return "" if text in {"_None identified._", "None identified."} else text
 
 
+SHORT_PROMPT = """Write the conversation log entry a Relationship Manager keeps in their client tracker for this
+client meeting (client: {client}). It is read at a glance, so it must be precise and short.
+
+Reply with JSON only: {{"note": "...", "next_step": "..."}}
+- note: at most 2 short sentences and {words} words. What the meeting was and what was decided, with the key funds,
+  amounts and dates. Facts only: no "The meeting was…", no advisor name, no filler, nothing not in the notes.
+- next_step: the advisor's single most important next action, at most 12 words, or "" if there is none.
+
+The meeting notes:
+{notes}"""
+SHORT_WORDS = 35
+
+
+def short_note(markdown: str, client: str) -> dict:
+    """{"note", "next_step"}: the short entry the Client Tracker logs for a saved client meeting, from its notes (the
+    executive summary, decisions and commitments). Empty strings when the model can't be reached."""
+    parts = [f"## {t.title()}\n{section(markdown, t)}" for t in
+             ("executive summary", "key decisions", "portfolio actions", "advisor commitments", "next review")]
+    notes = "\n\n".join(p for p in parts if p.split("\n", 1)[1].strip()) or (markdown or "")[:6000]
+    try:
+        data = _ask_json(SHORT_PROMPT.format(client=client or "the client", words=SHORT_WORDS, notes=notes[:8000]))
+    except Exception as e:  # noqa: BLE001 - the tracker falls back to the first sentence of the summary
+        print(f"Short note failed: {type(e).__name__}: {e}")
+        data = {}
+    clean = lambda v, n: re.sub(r"\s+", " ", v).strip()[:n] if isinstance(v, str) else ""  # noqa: E731
+    return {"note": clean(data.get("note"), 400), "next_step": clean(data.get("next_step"), 150)}
+
+
 def action_lines(markdown: str) -> list[str]:
     """Commitments / action items as one line each (from bullets or table rows)."""
     lines = []
@@ -650,7 +678,8 @@ def set_override(user_id: str, meeting_id: str, client_meeting: bool, client_nam
 
 
 def apply_override(user_id: str, m: dict, override: dict) -> None:
-    """Set the meeting's client fields (in place) from the user's own say."""
+    """Set the meeting's client fields (in place) from the user's own say. The name is looked up on the RM's client
+    list, then in their Client Tracker (so it gets the stored spelling and status); a name in neither is a prospect."""
     for k in ("client_name", "client_status", "family_id"):
         m.pop(k, None)
     m["client_source"] = "user"
@@ -661,6 +690,8 @@ def apply_override(user_id: str, m: dict, override: dict) -> None:
 
     doc = clients.load(user_id)
     c = clients.Index(doc["clients"]).by_exact_name(name) if doc else None
+    if not c:  # the RM's own Client Tracker: a client there is an existing client, not a prospect
+        c = clients.TrackerIndex(clients.tracker_clients(user_id)).by_exact_name(name)
     m["client_name"], m["client_status"] = (c["name"], c["status"]) if c else (name, "prospect")
     m["family_id"] = (c or {}).get("family_id") or ""
 

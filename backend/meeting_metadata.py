@@ -2,7 +2,11 @@
 
 For every RM, each past Granola meeting with a client or prospect is analysed once:
 1. Is it a client meeting? The same matching as the client folders (clients.py): a client on the RM's list (email or
-   name), else the outside party the model names; meetings with only colleagues are recorded as "skipped".
+   name), else a client in the RM's own Client Tracker (name, email, or "Mr. Arjun" when only one client is an Arjun),
+   else the outside party the model names; meetings with only colleagues are recorded as "skipped".
+   The RM's own say in the Meetings tab ("Client meeting" switch) beats all of that, and a client only guessed by the
+   model is checked against the transcript first (meeting_notes.confirm_client), as for the meeting history.
+   A meeting whose transcript isn't in Granola yet is "skipped" too, but checked again every NO_TRANSCRIPT_RETRY.
 2. The FULL transcript is read from Granola (every page, with timestamps).
 3. The model fills the schema, following the schema's own llm_instruction.
 4. The answer is checked against the schema: unknown enum values become null, booleans/integers/dates are coerced,
@@ -36,6 +40,8 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "wealth_meeting_v2.j
 RM_ROLE = "Relationship Manager"
 LOOKBACK_DAYS = 3
 SETTLE_MINUTES = 45            # wait this long after a meeting starts, so its transcript is complete
+NO_TRANSCRIPT_RETRY = timedelta(hours=2)  # a meeting skipped for "no transcript" is checked again after this long
+NO_TRANSCRIPT = "no transcript"
 MAX_TRANSCRIPT_CHARS = 300_000  # ~5 hours of talk; beyond this the analysis notes an incomplete transcript
 SYSTEM = "SYSTEM_GENERATED"
 
@@ -271,20 +277,28 @@ def client_meetings(user_id: str, from_date: date, to_date: date,
 
 def match_clients(user_id: str, meetings: list[dict]) -> list[dict]:
     """Adds client_name, client_status and family_id to each meeting ({title, start, people}) that is with a client
-    on the RM's list or with a prospect the model names; internal meetings get no client_name. Changes the dicts in
+    on the RM's list or in their Client Tracker, or with a prospect the model names; internal meetings get no
+    client_name. client_source says how: list | tracker | named (a guess, to confirm from the transcript). Changes the dicts in
     place and returns the list. Also used by meeting_notes.py for a single meeting."""
     import clients
 
     doc = clients.load(user_id)
     index = clients.Index(doc["clients"]) if doc else clients.Index([])
+    mine = clients.TrackerIndex(clients.tracker_clients(user_id) if meetings else [])
     as_dicts = [{"title": m["title"], "start": m["start"].isoformat(), "people": m["people"]} for m in meetings]
     unmatched = []
     for m, d in zip(meetings, as_dicts):
         emails = [e for p in m["people"] for e in clients.EMAIL.findall(p)]
-        c = index.find(f"{m['title']} {' '.join(m['people'])}", emails)
+        text = f"{m['title']} {' '.join(m['people'])}"
+        c = index.find(text, emails)
         if c:
             m["client_name"], m["client_status"], m["family_id"] = c["name"], c["status"], c.get("family_id") or ""
             m["client_source"] = "list"  # on the RM's client list: certain
+            continue
+        c = mine.find(text, emails)
+        if c:  # in the RM's own Client Tracker (full name, email, or "Mr. Arjun" when only one client is an Arjun)
+            m["client_name"], m["client_status"], m["family_id"] = c["name"], c["status"], ""
+            m["client_source"] = "tracker"
         else:
             unmatched.append(d)
     clients._name_outsiders(user_id, unmatched)
@@ -294,20 +308,46 @@ def match_clients(user_id: str, meetings: list[dict]) -> list[dict]:
         name = clients._named.get(clients._key(d))
         if name:
             c = index.by_exact_name(name)
-            m["client_name"], m["client_status"] = (c["name"], c["status"]) if c else (name, "prospect")
+            t = None if c else mine.by_exact_name(name)
+            hit = c or t
+            m["client_name"], m["client_status"] = (hit["name"], hit["status"]) if hit else (name, "prospect")
             m["family_id"] = (c or {}).get("family_id") or ""
             # named by the model from the title and attendees only: a prospect to confirm from the transcript
             # (meeting_notes.confirm_client) before it gets the client template or goes into the history
-            m["client_source"] = "list" if c else "named"
+            m["client_source"] = "list" if c else "tracker" if t else "named"
     return meetings
 
 
-def _done_ids(user_id: str) -> set[str]:
+INTERNAL = "internal meeting (no client or prospect)"
+NOT_CLIENT = "not a client meeting (checked with the transcript)"
+MARKED_NOT_CLIENT = "marked as not a client meeting by the RM"
+
+
+def _seen(user_id: str) -> dict[str, tuple]:
+    """Meetings looked at before: source id -> (status, error, processed_at, client_name). Failed ones are left out,
+    so they are tried again."""
     t = db.meeting_metadata
     with db.engine().connect() as c:
-        rows = c.execute(select(t.c.source_meeting_id).where(
+        rows = c.execute(select(t.c.source_meeting_id, t.c.status, t.c.error, t.c.processed_at, t.c.client_name).where(
             and_(t.c.user_id == user_id, t.c.status.in_(["ok", "skipped"])))).all()
-    return {r[0] for r in rows}
+    return {r[0]: (r[1], r[2], r[3], r[4]) for r in rows}
+
+
+def _again(prev: tuple, override: dict | None, m: dict) -> bool:
+    """Whether a meeting looked at before is looked at again:
+    - the RM marked it a client meeting (Meetings tab) after it was skipped, or changed which client it was with;
+    - the RM marked it not a client meeting after it was analysed (the analysis is taken back);
+    - it was skipped only because Granola had no transcript yet, and NO_TRANSCRIPT_RETRY has passed."""
+    status, error, at, name = prev
+    if override is not None:
+        if override["client_meeting"]:
+            if status == "skipped" and error != NO_TRANSCRIPT:
+                return True
+            if status == "ok" and (name or "") != (m.get("client_name") or "")[:255]:
+                return True
+        elif status == "ok":
+            return True
+    return status == "skipped" and error == NO_TRANSCRIPT and at <= db.utcnow() - NO_TRANSCRIPT_RETRY
 
 
 def _store(user_id: str, m: dict, status: str, data: dict | None = None, error: str | None = None,
@@ -328,29 +368,44 @@ def _store(user_id: str, m: dict, status: str, data: dict | None = None, error: 
 
 
 def process_user(user_id: str, days: int = LOOKBACK_DAYS, redo: bool = False, log=print) -> dict:
-    """Analyse this RM's new client meetings. Returns counts."""
+    """Analyse this RM's new client meetings. Returns counts. Decides "client meeting or not" the same way as the
+    Meetings tab and the meeting history: the RM's own say first, and a client only guessed by the model is checked
+    against the transcript before it is analysed."""
+    import meeting_notes
     from auth import get_display_name, get_role
 
     counts = {"ok": 0, "skipped": 0, "failed": 0, "already": 0}
     if get_role(user_id) != RM_ROLE:
         return counts
     advisor = get_display_name(user_id) or user_id.split("@")[0].replace(".", " ").title()
-    done = set() if redo else _done_ids(user_id)
+    said = meeting_notes.overrides(user_id)  # the RM's own "client meeting or not" (Meetings tab) beats matching
+    seen = {} if redo else _seen(user_id)
     for m in _past_meetings(user_id, days):
-        if m["source_id"] in done:
+        override = said.get(m["source_id"])
+        if override is not None:
+            meeting_notes.apply_override(user_id, m, override)
+        prev = seen.get(m["source_id"])
+        if prev and not _again(prev, override, m):
             counts["already"] += 1
             continue
         m["id"] = str(uuid.uuid4())
         if not m.get("client_name"):
-            _store(user_id, m, "skipped", error="internal meeting (no client or prospect)")
+            _store(user_id, m, "skipped", error=MARKED_NOT_CLIENT if override is not None else INTERNAL)
             counts["skipped"] += 1
             continue
         try:
             transcript, complete = fetch_transcript(user_id, m["source_id"])
             if len(transcript.strip()) < 200:
-                _store(user_id, m, "skipped", error="no transcript", chars=len(transcript))
+                _store(user_id, m, "skipped", error=NO_TRANSCRIPT, chars=len(transcript))
                 counts["skipped"] += 1
                 continue
+            if override is None and m.get("client_source") == "named":  # a guess: check it with the transcript
+                meeting_notes.confirm_client(m, transcript, advisor, user_id)
+                if not m.get("client_name"):
+                    _store(user_id, m, "skipped", error=NOT_CLIENT, chars=len(transcript))
+                    counts["skipped"] += 1
+                    log(f"  not a client meeting: {m['title']}")
+                    continue
             data = analyse(m, transcript, complete, advisor)
             _store(user_id, m, "ok", data=data, chars=len(transcript))
             counts["ok"] += 1

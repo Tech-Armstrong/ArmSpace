@@ -47,17 +47,24 @@ function speakerName(label) {
 const ACTION_HEADING = /^#{1,3}\s+.*(action items|commitments?)\b/i;
 const HEADING = /^#{1,3}\s+/;
 
-/** Splits the notes into everything else (Summary tab) and the action / commitment sections (Action items tab). */
-function splitActions(md) {
+const DISCLOSURE_HEADING = /^#{1,3}\s+.*(disclosure|suitability)/i;
+const ATTENDEES_HEADING = /^#{1,3}\s+attendees\b/i;  // already in the People card: not shown twice
+
+/** Splits the notes for the tabs: the action / commitment sections (Action items), Disclosures & Suitability (its own
+ * tab, client meetings only) and everything else (Summary) without the Attendees section. The download keeps it all. */
+function splitNotes(md) {
   const lines = (md || "").replace(/\r\n/g, "\n").split("\n");
-  const rest = [], actions = [];
+  const rest = [], actions = [], disclosures = [];
   for (let i = 0; i < lines.length;) {
-    if (ACTION_HEADING.test(lines[i].trim())) {
-      actions.push(lines[i++]);
-      while (i < lines.length && !HEADING.test(lines[i].trim())) actions.push(lines[i++]);
-    } else rest.push(lines[i++]);
+    const t = lines[i].trim();
+    const into = ACTION_HEADING.test(t) ? actions : DISCLOSURE_HEADING.test(t) ? disclosures
+      : ATTENDEES_HEADING.test(t) ? null : undefined;
+    if (into === undefined) { rest.push(lines[i++]); continue; }
+    const section = [lines[i++]];
+    while (i < lines.length && !HEADING.test(lines[i].trim())) section.push(lines[i++]);
+    if (into) into.push(...section);
   }
-  return { rest: rest.join("\n").trim(), actions: actions.join("\n").trim() };
+  return { rest: rest.join("\n").trim(), actions: actions.join("\n").trim(), disclosures: disclosures.join("\n").trim() };
 }
 
 const cellsOf = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim().replace(/^\*\*|\*\*$/g, ""));
@@ -168,8 +175,22 @@ function sameName(a, b) {
   return x === y || ` ${x} `.includes(` ${y} `) || ` ${y} `.includes(` ${x} `);
 }
 
-function Entities({ entities, attendees }) {
+// Is this attendee the meeting's client, shown under a Granola / email name like "Arjun K42" or "arjun.k42"?
+// Every part of their name (digits dropped; else the email's local part) must be a part of the client's name or its
+// initial, and at least one a whole part: "Arjun K" = Arjun Ravi Kumar, but "Meera Kumar" is not.
+const parts = (s) => String(s || "").toLowerCase().replace(/[^a-z]+/g, " ").trim().split(" ").filter(Boolean);
+function isClient(a, client) {
+  const want = parts(client?.name).filter((t) => t.length > 1);
+  if (!want.length) return false;
+  const mine = parts(a.name).length ? parts(a.name) : parts(a.email.split("@")[0]);
+  const fits = (t) => want.includes(t) || (t.length === 1 && want.some((w) => w[0] === t));
+  return mine.length > 0 && mine.every(fits) && mine.some((t) => t.length > 1 && want.includes(t));
+}
+
+function Entities({ entities, attendees, client }) {
   const present = (attendees || []).map(attendee);
+  const who = client ? present.findIndex((a) => isClient(a, client)) : -1;  // one attendee at most is the client
+  if (who >= 0) present[who] = { ...present[who], shown: present[who].name, name: client.name, client: true };
   const mentioned = (Array.isArray(entities?.People) ? entities.People : [])
     .filter((p) => !present.some((a) => sameName(a.name, p)));
   return (
@@ -180,7 +201,8 @@ function Entities({ entities, attendees }) {
         {present.length ? (
           <div className="mtg-chips">
             {present.map((a) => (
-              <span className="mtg-chip is-attendee" key={a.email || a.name} title={a.email}>{a.name}</span>
+              <span className="mtg-chip is-attendee" key={a.email || a.name}
+                title={a.client ? `Client · in Granola as ${a.shown}${a.email ? ` <${a.email}>` : ""}` : a.email}>{a.name}</span>
             ))}
           </div>
         ) : (
@@ -374,6 +396,7 @@ function Transcript({ meetingId, jumpTo }) {
 // ---------- client meeting or not ----------
 const HOW = {
   list: "Matched from your client list",
+  tracker: "Matched from your Client Tracker",
   confirmed: "Checked against the transcript",
   user: "Set by you",
 };
@@ -388,11 +411,14 @@ function ClientSwitch({ client, how, onSet }) {
   function start() {
     setName(client?.name || "");
     setOpen(true);
-    if (!names.length) {  // the RM's clients and prospects as suggestions (other roles: none)
-      api.clients().then((r) => {
+    if (!names.length) {  // suggestions for an RM: client list + Client Tracker, then meeting folders (others: none)
+      Promise.all([api.meetingClientNames().catch(() => null), api.clients().catch(() => null)]).then(([n, r]) => {
         const f = r?.folders || {};
-        setNames([...(f.existing || []), ...(f.prospects || [])].map((g) => g.name).filter(Boolean));
-      }).catch(() => {});
+        const all = [...(n?.names || []).map((c) => c.name),
+          ...[...(f.existing || []), ...(f.prospects || [])].map((g) => g.name)].filter(Boolean);
+        const seen = new Set();
+        setNames(all.filter((x) => { const k = x.trim().toLowerCase(); return !seen.has(k) && seen.add(k); }));
+      });
     }
   }
 
@@ -468,11 +494,13 @@ export default function MeetingView({ meeting, onAsk, busy }) {
     return () => { live = false; clearTimeout(timer); };
   }, [meeting.granola_id, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const split = useMemo(() => splitActions(notes?.markdown), [notes?.markdown]);
+  const split = useMemo(() => splitNotes(notes?.markdown), [notes?.markdown]);
   const start = new Date(meeting.start);
   const info = notes?.meeting || {};
   const client = info.client;
   const people = info.people?.length ? info.people : meeting.people || [];
+  // the client's name is shown once: on their attendee chip when they're an attendee, else on the pill at the top
+  const clientAttends = Boolean(client) && people.map(attendee).some((a) => isClient(a, client));
 
   function download() {
     const lines = [`# ${meeting.title}`, "", `- Date: ${longDate(start)}, ${clockTime(start)} IST`];
@@ -509,8 +537,7 @@ export default function MeetingView({ meeting, onAsk, busy }) {
         <div className="mtg-meta">
           {client && <span className={`mtg-pill ${client.status === "existing" ? "is-client" : "is-prospect"}`}
             title={HOW[info.classified_by] || ""}>
-            {client.status === "existing" ? "Client" : "Prospect"} · {client.name}</span>}
-          {people.length > 0 && <span className="mtg-pill">{people.length} attendees</span>}
+            {client.status === "existing" ? "Client" : "Prospect"}{clientAttends ? "" : ` · ${client.name}`}</span>}
           {notes?.template && <span className="mtg-pill">Template: {notes.template}</span>}
           {notes?.saved && <span className="mtg-pill is-saved" title="Kept in this client's meeting history">Saved to history</span>}
           <span className="mtg-head-actions">
@@ -548,14 +575,16 @@ export default function MeetingView({ meeting, onAsk, busy }) {
       {notes?.markdown && (
         <>
           <nav className="mtg-tabs" role="tablist">
-            {[["summary", "Summary"], ["actions", "Action items"], ["transcript", "Transcript"]].map(([id, label]) => (
+            {[["summary", "Summary"], ["actions", "Action items"],
+              ...(split.disclosures ? [["disclosures", "Disclosures & Suitability"]] : []),
+              ["transcript", "Transcript"]].map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id}
                 className={`mtg-tab${tab === id ? " is-active" : ""}`} onClick={() => setTab(id)}>{label}</button>
             ))}
           </nav>
           <div hidden={tab !== "summary"}>
             <div className="mtg-insights">
-              <Entities entities={notes.entities} attendees={people} />
+              <Entities entities={notes.entities} attendees={people} client={client} />
               <TopicsDonut topics={notes.topics} />
             </div>
             <section className="mtg-card-box">
@@ -566,6 +595,13 @@ export default function MeetingView({ meeting, onAsk, busy }) {
             <ActionItems meetingId={meeting.granola_id} markdown={split.actions}
               onJump={(secs) => { setTab("transcript"); setJump({ secs, at: Date.now() }); }} />
           </div>
+          {split.disclosures && (
+            <div hidden={tab !== "disclosures"}>
+              <section className="mtg-card-box">
+                <div className="prose mtg-notes" dangerouslySetInnerHTML={{ __html: markdownToHtml(split.disclosures) }} />
+              </section>
+            </div>
+          )}
           {tab === "transcript" || jump ? (
             <div hidden={tab !== "transcript"}><Transcript meetingId={meeting.granola_id} jumpTo={jump} /></div>
           ) : null}

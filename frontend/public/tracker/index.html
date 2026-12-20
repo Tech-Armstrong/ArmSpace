@@ -1103,7 +1103,6 @@ dash.draw('history', (ul) => {
     meta.appendChild(del);
     li.appendChild(meta);
     if (r.discussion) { const t = document.createElement('div'); t.className = 'txt'; t.textContent = r.discussion; li.appendChild(t); }
-    if (r.nextStep) { const t = document.createElement('div'); t.className = 'txt'; t.textContent = 'Next step: ' + r.nextStep; li.appendChild(t); }
     ul.appendChild(li);
   });
 });

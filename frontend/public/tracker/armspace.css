@@ -158,6 +158,11 @@ button { font-family: inherit; }
 .lg-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 56px; align-items: start; }
 .lg-aside { display: flex; flex-direction: column; gap: 48px; }
 @media (max-width: 1080px) { .lg-grid { grid-template-columns: 1fr; } }
+/* follow-up and review standing, under the day's work */
+.lg-counts { display: flex; flex-direction: column; gap: 24px; }
+.lg-top > .lg-grid { margin-top: 32px; }
+.lg-top { padding-bottom: 28px; border-bottom: 1px solid var(--rule); }
+.lg-standing { display: flex; flex-direction: column; gap: 32px; margin-top: 56px; padding-top: 40px; border-top: 1px solid var(--rule); }
 
 .lg-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .lg-link { padding: 0; border: 0; background: none; font: 500 13px var(--sans); color: var(--accent); cursor: pointer; }

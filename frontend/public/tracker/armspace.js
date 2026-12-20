@@ -8,10 +8,9 @@
   if (!adv) return;
 
   var TABS = [
-    { id: 'today', label: 'Today', hint: 'Meetings, reminders and the calls to make',
-      sections: ['#meeting-area'] },
-    { id: 'status', label: 'Follow-ups & reviews', hint: 'Where every client stands',
-      sections: ['#today', '#reviews', '#actions'] },
+    // one page: today's meetings, reminders and calls, then where every client stands on follow-ups and reviews
+    { id: 'today', label: 'Follow-ups & reviews', hint: 'Meetings, reminders, the calls to make and the reviews due',
+      sections: ['#meeting-area', '#today', '#reviews', '#actions'] },
     { id: 'clients', label: 'Clients', hint: 'Client card, conversation log and the full list',
       sections: ['#client-card', '#all-clients'] },
     { id: 'book', label: 'Book & references', hint: 'AUM, SIPs and referrals',
@@ -37,7 +36,7 @@
     { field: 'dueToday', label: 'Calls due today', tone: 'warn', tab: 'today', target: '#reminder-list' },
     { field: 'meetToday', label: 'Meetings today', tone: 'accent', tab: 'today', target: '#meeting-area' },
     { field: 'remOverdue', label: 'Reminders overdue', tone: 'bad', tab: 'today', target: '#reminder-list' },
-    { field: 'reviewOverdue', label: 'Reviews overdue', tone: 'warn', tab: 'status', target: '#reviews' },
+    { field: 'reviewOverdue', label: 'Reviews overdue', tone: 'warn', tab: 'today', target: '#reviews' },
     { field: 'aum', label: 'Current AUM', tone: 'ok', tab: 'book', target: '#book', fmt: 'inr' },
   ];
   var strip = document.createElement('section');
@@ -262,7 +261,8 @@
 // summary as "What was discussed", the RM's own commitments as "Next step agreed". So they count as the last
 // connect and move the next follow-up, like a conversation typed in. Each meeting is logged once (remembered in
 // `loggedMeetings`): an entry the RM edits keeps their edits, one they delete stays deleted. A meeting whose
-// client isn't in the tracker yet is logged once they are.
+// client isn't in the tracker yet is logged once they are. When the RM already logged a conversation with that
+// client on the meeting's day themselves, the meeting is not logged as well (it counts as logged).
 // ---------------------------------------------------------------------------------------------------------------
 (function () {
   if (!window.dash || !window.ASkept) return;
@@ -286,6 +286,10 @@
       if (interactions.some(function (r) { return r.granolaId === m.id; })) { window.ASkept.add('loggedMeetings', m.id); continue; }
       var client = trackerClient(m);
       if (!client) continue;  // not in the tracker (yet)
+      if (interactions.some(function (r) { return !r.granolaId && r.client === client && r.date === m.date; })) {
+        window.ASkept.add('loggedMeetings', m.id);  // the RM logged that day's conversation themselves: no duplicate
+        continue;
+      }
       await res[0].collection(base + 'interactions').add({
         client: client, date: m.date, mode: 'Meeting', outcome: '',
         discussion: m.summary || m.title, nextStep: m.next_step || '', followUp: '',
@@ -1151,9 +1155,20 @@
   book.innerHTML = '<div class="lg-sec-head"><h2>Your book</h2><button type="button" class="lg-link">Details</button></div>' +
     '<div data-draw="lg-book"></div>';
   book.querySelector('.lg-link').addEventListener('click', function () { window.ArmSpaceTracker && window.ArmSpaceTracker.show('book'); });
-  aside.append(book);
   grid.append(main, aside);
-  today.replaceChildren(intro, grid);
+  // where every client stands: the follow-up and review counts at the top, the reviews due under the day's work
+  var counts = el('div', 'lg-counts');
+  ['#today', '#reviews'].forEach(function (sel) { var s = $(sel); if (s) counts.append(s); });
+  var standing = el('div', 'lg-standing');
+  var due = $('#actions');
+  if (due) standing.append(due);
+  // top: the greeting across the page, then the counts on the left and your book on the right, starting level
+  // (same columns as the work below)
+  var head = el('div', 'lg-top');
+  var headRow = el('div', 'lg-grid');
+  headRow.append(counts, book);
+  head.append(intro, headRow);
+  today.replaceChildren(head, grid, standing);
   if (area) area.remove();
 
   // ---- numbers ------------------------------------------------------------------------------------------------------
@@ -1595,7 +1610,7 @@
   }
 })();
 
-// Follow-ups & reviews: follow-ups are worked from Today, so the action list here is just "Reviews due".
+// Follow-ups & reviews: follow-ups are worked from the reminders at the top of the page, so the action list here is just "Reviews due".
 (function () {
   var actions = document.querySelector('#actions');
   if (!actions) return;
@@ -1876,7 +1891,7 @@
       li.appendChild(meta);
       if (editingId === r.id) { editForm(li, r); ul.appendChild(li); return; }
       if (r.discussion) li.appendChild(el('div', 'txt', r.discussion));
-      if (r.nextStep) li.appendChild(el('div', 'txt', 'Next step: ' + r.nextStep));
+      // the next step isn't shown in the history (it stays saved, in Edit and on the client card)
       ul.appendChild(li);
     });
   });

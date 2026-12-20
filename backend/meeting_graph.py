@@ -34,6 +34,7 @@ It runs by itself every 30 minutes (server.py scheduler) for meetings of the las
     python backend/meeting_graph.py backfill --days 90 --user ashish@armstrong-cap.com [--redo]
     python backend/meeting_graph.py run                            # what the scheduler does (last 3 days)
     python backend/meeting_graph.py list --user ...                # stored meetings: date, client, title
+    python backend/meeting_graph.py shorten                        # short Client Tracker entries for older meetings
     python backend/meeting_graph.py members                        # link people to clients again (after importing
                                                                    # a new client master list)
 """
@@ -205,6 +206,8 @@ def _store_tx(tx, user_id: str, user_name: str, m: dict, notes: dict, chars: int
         "sentiment_overall": (notes.get("sentiment") or {}).get("overall"),
         "duration_seconds": notes.get("duration_seconds"),
         "transcript_chars": chars, "transcript_complete": complete,
+        "tracker_note": (notes.get("short") or {}).get("note") or None,
+        "tracker_next": (notes.get("short") or {}).get("next_step") or None,
         "summary_version": notes.get("version") or SUMMARY_VERSION, "llm_model": os.getenv("AZURE_OPENAI_DEPLOYMENT"),
         "summarized_at": datetime.now().astimezone(),
     }
@@ -230,7 +233,12 @@ def _store_tx(tx, user_id: str, user_name: str, m: dict, notes: dict, chars: int
 
 
 def store(user_id: str, user_name: str, m: dict, notes: dict, chars: int, complete: bool) -> None:
-    """Save one client meeting and its notes (meeting_notes.analyse) for this RM."""
+    """Save one client meeting and its notes (meeting_notes.analyse) for this RM, with the short entry the Client
+    Tracker logs for it (tracker_note, tracker_next)."""
+    from meeting_notes import short_note
+
+    if "short" not in notes:
+        notes = {**notes, "short": short_note(notes["markdown"], m.get("client_name"))}
     ensure_schema()
     with driver().session(database=_database()) as s:
         s.execute_write(_store_tx, user_id, user_name, m, notes, chars, complete)
@@ -305,6 +313,34 @@ def stored_ids(user_id: str) -> set[str]:
 TRACKER_DAYS = 180
 
 
+def _trim(text: str, n: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _first_sentence(text: str) -> str:
+    first = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text or "").strip(), maxsplit=1)[0]
+    return _trim(first, 240)
+
+
+def shorten(log=print) -> int:
+    """Give saved meetings without one their short Client Tracker entry (meetings saved before it existed)."""
+    from meeting_notes import short_note
+
+    rows = query("""MATCH (m:Meeting)-[:WITH_CLIENT]->(c:Client)
+                    WHERE m.summary IS NOT NULL AND m.tracker_note IS NULL
+                    RETURN m.id AS id, m.title AS title, m.summary AS md, c.name AS client""")
+    done = 0
+    for r in rows:
+        short = short_note(r["md"], r["client"])
+        if short["note"]:
+            query("MATCH (m:Meeting {id: $id}) SET m.tracker_note = $note, m.tracker_next = $next",
+                  id=r["id"], note=short["note"], next=short["next_step"] or None)
+            done += 1
+            log(f"  {r['title']}: {short['note']}")
+    return done
+
+
 def tracker_feed(user_id: str, days: int = TRACKER_DAYS) -> list[dict]:
     """This RM's saved client meetings of the last `days` days, for the Client Tracker to log as conversations
     (frontend/public/tracker/armspace.js logs each one once, by its id): oldest first."""
@@ -316,7 +352,7 @@ def tracker_feed(user_id: str, days: int = TRACKER_DAYS) -> list[dict]:
                     WHERE m.start >= $since AND m.summary IS NOT NULL
                     OPTIONAL MATCH (p:Person)-[:ATTENDED]->(m)
                     RETURN m.id AS id, m.title AS title, m.start AS start, m.executive_summary AS summary,
-                           m.summary AS md, c.name AS client, c.status AS status, c.family_id AS family_id,
+                           m.tracker_note AS note, m.tracker_next AS next, m.summary AS md, c.name AS client, c.status AS status, c.family_id AS family_id,
                            collect(CASE WHEN coalesce(p.name, '') = '' THEN p.email ELSE p.name END) AS people
                     ORDER BY m.start""", user_id=user_id, since=since)
     out = []
@@ -328,8 +364,11 @@ def tracker_feed(user_id: str, days: int = TRACKER_DAYS) -> list[dict]:
                    or action_lines("## Action Items\n" + section(r["md"], "action items"))]
         out.append({"id": r["id"], "title": r["title"], "date": start.date().isoformat(), "time": start.strftime("%H:%M"),
                     "client": r["client"], "status": r["status"], "family_id": r["family_id"],
-                    "people": [p for p in r["people"] if p], "summary": (r["summary"] or "")[:1500],
-                    "next_step": "; ".join(actions[:3])[:500]})
+                    "people": [p for p in r["people"] if p],
+                    # the short entry made when it was saved; older meetings: the summary's first sentence
+                    "summary": r["note"] or _first_sentence(r["summary"] or ""),
+                    "next_step": r["next"] or _trim(re.sub(r"\s*\((deliverable|commitment)\)\.?$", "", actions[0], flags=re.I)
+                                                    if actions else "", 120)})
     return out
 
 
@@ -513,6 +552,7 @@ def main() -> None:
     ls.add_argument("--user", required=True)
     ls.add_argument("--limit", type=int, default=30)
     sub.add_parser("members", help="link attendees to their clients again (after a new client master list)")
+    sub.add_parser("shorten", help="write the short Client Tracker entry for saved meetings that have none")
     a = p.parse_args()
 
     if not enabled():
@@ -536,6 +576,8 @@ def main() -> None:
         print(run_due())
     elif a.cmd == "members":
         relink_members()
+    elif a.cmd == "shorten":
+        print(f"{shorten()} meeting(s) given a short Client Tracker entry")
     elif a.cmd == "list":
         for r in history(a.user, limit=a.limit):
             print(f"{r['date']}  {r['client']} ({r['client_status']})  {r['title']}  [{len(r['attendees'])} attendees]")

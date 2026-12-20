@@ -389,6 +389,67 @@ class Index:
         return self.by_name.get(n) or (self.by_name.get(f"{parts[0]} {parts[-1]}") if len(parts) >= 2 else None)
 
 
+# "Portfolio Review- Mr. Arjun": the name right after a Mr. / Mrs. / Ms. ...
+HONORIFIC_NAME = re.compile(r"\b(?:mr|mrs|ms|miss|dr|shri|smt|sri)\.?\s+([a-z][a-z'-]{2,})", re.I)
+
+
+def tracker_clients(user_id: str) -> list[dict]:
+    """The clients and prospects in this RM's own Client Tracker, shaped like master-list clients. Used for matching
+    meetings next to the master list: it is the RM's own, so it knows clients the master list may not have."""
+    try:
+        import tracker
+
+        data = tracker.get(user_id)["data"]
+    except Exception:  # noqa: BLE001 - no tracker (or the database is down): match without it
+        return []
+    category = {d.get("client"): d.get("category") for d in data.get("details") or []}
+    out = []
+    for c in data.get("clients") or []:
+        name = (c.get("client") or "").strip()
+        if name:
+            out.append({"name": name, "email": (c.get("email") or "").strip().lower(), "family_id": "",
+                        "status": "prospect" if category.get(name) == "prospect" else "existing"})
+    return out
+
+
+def client_names(user_id: str) -> list[dict]:
+    """Names to suggest when an RM says who a meeting was with: their part of the master list and their Client
+    Tracker, once each (master list first): [{name, status}]."""
+    doc = load(user_id)
+    out: dict[str, dict] = {}
+    for c in (doc["clients"] if doc else []) + tracker_clients(user_id):
+        k = norm(c["name"])
+        if k and k not in out:
+            out[k] = {"name": c["name"], "status": c.get("status") or "existing"}
+    return sorted(out.values(), key=lambda c: c["name"].lower())
+
+
+class TrackerIndex(Index):
+    """Index over the RM's Client Tracker. Besides full names and emails it matches a title like "Review - Mr. Arjun"
+    to the one client with "Arjun" in their name; when two clients share that name it matches nobody."""
+
+    def __init__(self, clients: list[dict]):
+        super().__init__(clients)
+        owners: dict[str, list[dict]] = {}
+        for c in clients:
+            for t in set(norm(c["name"]).split()):
+                if len(t) >= 3:
+                    owners.setdefault(t, []).append(c)
+        self.by_token = {t: cs[0] for t, cs in owners.items() if len(cs) == 1}
+        self.exact = {norm(c["name"]): c for c in clients if norm(c["name"])}
+
+    def by_exact_name(self, name: str) -> dict | None:
+        return self.exact.get(norm(name)) or super().by_exact_name(name)
+
+    def find(self, text: str, emails: list[str]) -> dict | None:
+        found = super().find(text, emails)
+        if found:
+            return found
+        hits = {c["name"]: c for c in (self.by_token.get(norm(m.group(1))) for m in HONORIFIC_NAME.finditer(text or ""))
+                if c}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
+
 NAME_PROMPT = """These are meetings of {user}, a Relationship Manager at a wealth / investment firm whose own email
 domain is @{domain}. For each meeting, name the CLIENT or PROSPECT the meeting is with: the outside person, family
 or company (not colleagues at @{domain}, not tools like Zoom or Granola). Use the person's proper name as written
