@@ -274,16 +274,21 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
 
 
 def _seen(shas: list[str]) -> set[str]:
+    """Commits already handled for good (done, or skipped as a merge). One that found no project or no person, or
+    failed, is tried again when GitHub delivers it again (e.g. Redeliver after a fix)."""
     t = db.github_commits
     with db.engine().connect() as c:
-        return {r.sha for r in c.execute(select(t.c.sha).where(t.c.sha.in_(shas))).all()} if shas else set()
+        return {r.sha for r in c.execute(select(t.c.sha).where(
+            t.c.sha.in_(shas), t.c.status.in_(("done", "skipped")))).all()} if shas else set()
 
 
 def _record(rows: list[dict]) -> None:
     t = db.github_commits
     with db.engine().begin() as c:
         for r in rows:
-            if not c.execute(select(t.c.sha).where(t.c.sha == r["sha"])).first():
+            if c.execute(select(t.c.sha).where(t.c.sha == r["sha"])).first():  # tried before: this is the newer try
+                c.execute(update(t).where(t.c.sha == r["sha"]).values(**r, created_at=db.utcnow()))
+            else:
                 c.execute(t.insert().values(**r, created_at=db.utcnow()))
 
 
