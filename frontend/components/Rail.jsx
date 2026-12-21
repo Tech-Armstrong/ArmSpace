@@ -540,15 +540,27 @@ function ClaudeCode() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState(null); // when Refresh last asked the server (shown, so a click visibly does something)
+
   const load = useCallback(async () => {
+    setChecking(true);
     try {
       setInfo(await api.claudeCode());
       setError("");
+      setCheckedAt(istWall());
     } catch (e) {
       setError(e.message);
+    } finally {
+      setChecking(false);
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  // keep it current while it's on screen: new uploads arrive up to every 2 minutes while someone works
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, 60_000);
+    return () => clearInterval(t);
+  }, [load]);
 
   async function run(call) {
     setBusy(true);
@@ -589,9 +601,14 @@ function ClaudeCode() {
               {info.sessions_today ? `${info.sessions_today} session${info.sessions_today === 1 ? "" : "s"} today` : "No sessions today yet"}
               {last ? ` · last sync ${last}` : ""}. Your EOD includes them.
             </p>
+            <p className="holiday-help claude-checked" aria-live="polite">
+              {checking ? "Checking…" : checkedAt ? `Checked ${clockTime(checkedAt)}. ` : ""}
+              {!checking && "New work arrives within about 2 minutes of each Claude Code reply."}
+            </p>
             <div className="other-actions">
-              <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={load}>
-                <Icon name="refresh" /><span>Refresh</span>
+              <button type="button" className="btn btn-quiet btn-sm" disabled={busy || checking} onClick={load}>
+                <span className={`claude-refresh-icon${checking ? " is-spinning" : ""}`}><Icon name="refresh" /></span>
+                <span>{checking ? "Checking…" : "Refresh"}</span>
               </button>
               <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={connect}>Add a computer</button>
               <button type="button" className="link" disabled={busy} onClick={disconnect}>Disconnect</button>

@@ -9,7 +9,7 @@ ArmSpace shows the exact command to run under "Claude Code" in the EOD rail (Tec
 1. Saves the server address and your personal upload key to ~/.armspace/credentials.json (readable only by you).
    This is NOT Claude's own ~/.claude/.credentials.json, which this script never reads or changes.
 2. Adds a hook to ~/.claude/settings.json so Claude Code runs `sync` when a session ends, and at most every
-   10 minutes while you work (a copy of settings.json is saved next to it first).
+   2 minutes while you work (a copy of settings.json is saved next to it first).
 3. Uploads today's and yesterday's sessions.
 
 What is uploaded, per session: your prompts, Claude's text replies, and one line per action ("Edit backend/eod.py",
@@ -37,8 +37,9 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = 5  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions; 4: IGNORED_PROJECTS;
-#             5: each project's GitHub repo (owner/name, from .git/config), to match GitHub pushes to it
+VERSION = 6  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions; 4: IGNORED_PROJECTS;
+#             5: each project's GitHub repo (owner/name, from .git/config), to match GitHub pushes to it;
+#             6: syncs every 2 minutes while you work (was 10), so Refresh in ArmSpace shows new work sooner
 HOME = Path.home()
 APP_DIR = HOME / ".armspace"
 CRED_FILE = APP_DIR / "credentials.json"
@@ -49,7 +50,7 @@ CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
 SETTINGS_FILE = CLAUDE_DIR / "settings.json"
 HOOK_MARK = "armspace_claude_sync"  # how we recognise our own hook entries in settings.json
 
-HOOK_THROTTLE = 10 * 60  # a Stop hook syncs at most this often; SessionEnd always syncs
+HOOK_THROTTLE = 2 * 60  # a Stop hook (after each Claude reply) syncs at most this often; SessionEnd always syncs
 MAX_TEXT = 2000  # characters kept per prompt or reply
 MAX_EVENTS = 400  # per session per upload (the newest are kept)
 BATCH = 20  # sessions per request
