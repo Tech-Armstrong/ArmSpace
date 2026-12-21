@@ -216,12 +216,17 @@ def store_projects(user_id: str, projects: list) -> int:
             except (TypeError, ValueError):
                 sessions = 0
             desc = str(p.get("description") or "").strip()[:600] or None
+            repo = str(p.get("repo") or "").strip()
+            repo = repo[:255] if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else None
             row = existing.get(key)
             if row is None:
                 c.execute(t.insert().values(user_id=user_id, key=key, name=name, start_date=first or _local_date(last),
-                                            last_active=last, sessions=sessions, description=desc, updated_at=now))
+                                            last_active=last, sessions=sessions, description=desc, repo=repo,
+                                            updated_at=now))
             else:
                 values = {"name": name, "sessions": sessions, "updated_at": now}
+                if repo:
+                    values["repo"] = repo
                 if desc:
                     values["description"] = desc
                 if last and (row.last_active is None or last > row.last_active):
@@ -255,13 +260,15 @@ def board(viewer: str | None = None) -> dict:
         return _resolve(_key(name), aliases)
 
     # per project (see _key) -> per member -> what we know
-    proj = defaultdict(lambda: {"names": [], "desc": None, "desc_at": None, "members": defaultdict(lambda: {
+    proj = defaultdict(lambda: {"names": [], "repos": set(), "desc": None, "desc_at": None, "members": defaultdict(lambda: {
         "sessions": 0, "first": None, "last": None, "uploaded": 0})})
     prows = [r for r in prows if not is_ignored(r.key, r.name)]
     srows = [r for r in srows if not is_ignored(r.project)]
     for r in prows:
         e = proj[key_of(r.name)]
         e["names"].append(r.name)
+        if r.repo:
+            e["repos"].add(r.repo)
         if r.description and (e["desc_at"] is None or (r.updated_at and r.updated_at > e["desc_at"])):
             e["desc"], e["desc_at"] = r.description, r.updated_at
         m = e["members"][r.user_id]
@@ -308,6 +315,7 @@ def board(viewer: str | None = None) -> dict:
             "name": (choice.display_name if choice and choice.display_name else None) or folder,
             "folder": folder,
             "folders": sorted(set(e["names"]), key=str.lower),  # everyone's folder names for it
+            "repos": sorted(e["repos"], key=str.lower),  # its GitHub repos ("owner/name"), from the uploaders
             "start_date": _date_str(choice.start_date if choice and choice.start_date else first),
             "start_date_set": bool(choice and choice.start_date),
             "first_activity": _date_str(first),
@@ -391,6 +399,9 @@ def _stamp(old: list[dict], new: list[dict], today: str) -> list[dict]:
     for item in new:
         prev = before.get(item["id"], {})
         item["added"] = prev.get("added") or today
+        for k in ("source", "commits"):  # set by the server (GitHub commits, see github_sync.py): the page doesn't send them
+            if prev.get(k) and not item.get(k):
+                item[k] = prev[k]
         log = [e for e in prev.get("log") or [] if isinstance(e, dict) and e.get("s") and e.get("at")]
         if not log and prev:  # an item from before there was a history: it was in this state already
             log = [{"s": _state(prev), "at": prev.get("added") or today}]

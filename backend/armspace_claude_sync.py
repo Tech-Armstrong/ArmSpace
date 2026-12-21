@@ -37,7 +37,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = 4  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions; 4: IGNORED_PROJECTS
+VERSION = 5  # 2: also sends the project list (Workbench) and updates itself; 3: project descriptions; 4: IGNORED_PROJECTS;
+#             5: each project's GitHub repo (owner/name, from .git/config), to match GitHub pushes to it
 HOME = Path.home()
 APP_DIR = HOME / ".armspace"
 CRED_FILE = APP_DIR / "credentials.json"
@@ -304,6 +305,42 @@ def project_description(cwd: str | None) -> str | None:
     return None
 
 
+_GITHUB_URL = re.compile(r"github\.com[:/]+([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", re.I)
+
+
+def git_repo(cwd: str | None) -> str | None:
+    """The project's GitHub repo as "owner/name", from the origin remote in its .git/config (read as a file: git
+    itself isn't needed). None when it has no GitHub remote."""
+    if not cwd:
+        return None
+    root = Path(cwd)
+    for folder in [root, *root.parents][:4]:  # the session may have started in a subfolder of the repo
+        config = folder / ".git" / "config"
+        if config.is_file():
+            break
+    else:
+        return None
+    try:
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    remotes, current = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r'\[remote\s+"([^"]+)"\]', line)
+        if m:
+            current = m.group(1)
+        elif line.startswith("["):
+            current = None
+        elif current and line.lower().startswith("url"):
+            remotes[current] = line.split("=", 1)[-1].strip()
+    for name in ["origin", *sorted(remotes)]:
+        m = _GITHUB_URL.search(remotes.get(name) or "")
+        if m:
+            return f"{m.group(1)}/{m.group(2)}"[:255]
+    return None
+
+
 def scan_projects() -> list[dict]:
     """Every project folder in ~/.claude/projects: its name, first and last activity, how many sessions.
     Only names and dates: nothing from inside the sessions."""
@@ -344,6 +381,7 @@ def scan_projects() -> list[dict]:
             "last_at": datetime.fromtimestamp(last, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sessions": len(files),
             "description": project_description(cwd),
+            "repo": git_repo(cwd),
         })
     return out
 

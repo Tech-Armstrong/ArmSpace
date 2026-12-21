@@ -2184,3 +2184,11 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
   background: var(--raised); color: var(--ink); font: inherit; }
 .mtg-ask input:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .back-to-meeting { margin-right: 8px; }
+
+/* Workbench: the GitHub commits behind a deliverable (not struck through with a done item's text) */
+.wb-item-text .wb-commits { display: inline-block; width: 100%; margin-top: 2px; font-size: 11.5px; color: var(--ink-3); }
+.wb-item.is-done .wb-item-text .wb-commits { text-decoration: none; }
+.wb-commits a { color: var(--accent); font-family: var(--mono); font-size: 11px; text-decoration: none; }
+.wb-commits a:hover { text-decoration: underline; }
+.wb-repo { text-decoration: none; margin-right: 6px; }
+.wb-repo:hover code { text-decoration: underline; }

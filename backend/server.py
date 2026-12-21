@@ -855,6 +855,40 @@ async def work_report_download(request: Request):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(doc['filename'])}"})
 
 
+@app.post("/api/github/webhook")
+async def github_webhook(request: Request):
+    """GitHub push events -> Workbench deliverables (github_sync.py). No sign-in: GitHub signs each call with
+    GITHUB_WEBHOOK_SECRET, and anything without a valid signature is refused."""
+    import github_sync
+
+    if not github_sync.secret():
+        raise HTTPException(503, "GitHub isn't set up on this server (GITHUB_WEBHOOK_SECRET).")
+    body = await request.body()
+    if not github_sync.verify(body, request.headers.get("X-Hub-Signature-256")):
+        raise HTTPException(401, "Bad signature.")
+    event = request.headers.get("X-GitHub-Event", "")
+    if event == "ping":
+        return {"ok": True}
+    if event != "push":
+        return {"ok": True, "ignored": event}
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise HTTPException(400, "Not JSON.") from None
+    # answer GitHub at once (it gives up after 10 s); the AI and the Workbench update run in the background
+    threading.Thread(target=lambda: _github_push(payload), daemon=True).start()
+    return JSONResponse({"ok": True, "queued": len(payload.get("commits") or [])}, status_code=202)
+
+
+def _github_push(payload: dict) -> None:
+    import github_sync
+
+    try:
+        print(f"GitHub push: {github_sync.handle_push(payload, log=lambda m: print(f'GitHub push: {m}'))}")
+    except Exception as e:  # never break the server
+        print(f"GitHub push failed: {e}")
+
+
 class WorkReportPreviewIn(BaseModel):
     session_id: str
     interrupt_id: str

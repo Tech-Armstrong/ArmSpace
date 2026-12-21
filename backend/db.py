@@ -260,6 +260,7 @@ claude_projects = Table(
     Column("sessions", Integer, nullable=False, default=0),  # session files Claude Code still has for it
     Column("status", String(32), nullable=False, default="In progress"),  # Workbench board column
     Column("description", Text),  # from the project's README / package.json / pyproject.toml, sent by the uploader
+    Column("repo", String(255)),  # its GitHub repo "owner/name" (uploader 5+), to match GitHub pushes (github_sync.py)
     Column("updated_at", DateTime, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
@@ -291,6 +292,22 @@ work_reports = Table(
     Column("filename", String(255), nullable=False),  # the name it was uploaded with
     Column("data", LongText, nullable=False),  # the .xlsx, base64
     Column("updated_at", DateTime, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
+
+# GitHub commits already turned into Workbench deliverables (see github_sync.py), so a commit seen again in a later
+# push (another branch, a merge) is never counted twice. status: done | no_project | no_member | skipped | failed.
+github_commits = Table(
+    "github_commits", metadata,
+    Column("sha", Str(40), primary_key=True),
+    Column("repo", Str(255), nullable=False),
+    Column("project_key", Str(255)),
+    Column("user_id", Email),
+    Column("message", UText),
+    Column("status", Str(20), nullable=False),
+    Column("result", UText),  # what was done: ticked / in progress / added
+    Column("created_at", DateTime, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
 )
 
@@ -400,6 +417,7 @@ NEW_COLUMNS = [
     ("users", "manager_email"),
     ("users", "display_name"),
     ("claude_projects", "description"),
+    ("claude_projects", "repo"),
     ("workbench_projects", "description"),
     ("workbench_projects", "agenda"),
     ("workbench_projects", "deliverables"),

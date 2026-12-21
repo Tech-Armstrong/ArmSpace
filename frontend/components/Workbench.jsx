@@ -822,6 +822,14 @@ function ProjectDetails({ project: p, saving, onChange, onRename, onClose, onArc
           <dt>{folders.length > 1 ? "Folders" : "Folder"}</dt>
           <dd>{folders.length ? folders.map((f) => <code key={f}>{f}</code>) : <span className="wb-faint">Added by hand</span>}</dd>
         </div>
+        {p.repos?.length > 0 && (
+          <div className="is-wide">
+            <dt>GitHub</dt>
+            <dd>{p.repos.map((r) => (
+              <a key={r} className="wb-repo" href={`https://github.com/${r}`} target="_blank" rel="noreferrer noopener"><code>{r}</code></a>
+            ))}</dd>
+          </div>
+        )}
       </dl>
 
       <section className="wb-detail-sec">
@@ -1107,6 +1115,23 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
 }
 
 /** Deliverables in priority order: numbered, drag (or Alt+↑/↓) to reorder. */
+/** The GitHub commits that ticked this deliverable or worked on it (github_sync.py), as links. */
+function Commits({ item }) {
+  const refs = (item.commits || []).filter((r) => r && r.sha);
+  if (!refs.length) return null;
+  return (
+    <span className="wb-commits">
+      {item.source === "github" ? "From GitHub · " : "GitHub · "}
+      {refs.map((r, k) => (
+        <span key={r.sha}>
+          {k > 0 && ", "}
+          {r.url ? <a href={r.url} target="_blank" rel="noreferrer noopener">{r.sha}</a> : r.sha}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function DeliverableList({ items, today, disabled, onSave }) {
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
@@ -1179,7 +1204,10 @@ function DeliverableList({ items, today, disabled, onSave }) {
                     onBlur={(e) => { const v = e.target.value.trim(); setEditing(null); if (v && v !== i.text) patch(i.id, { text: v }); }}
                     onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setEditing(null); }} />
                 ) : (
-                  <span className="wb-item-text" onDoubleClick={() => !i.done && setEditing(i.id)}>{i.text}</span>
+                  <span className="wb-item-text" onDoubleClick={() => !i.done && setEditing(i.id)}>
+                    {i.text}
+                    <Commits item={i} />
+                  </span>
                 )}
                 {!i.done && (
                   <select className={`wb-stage${i.stage ? ` is-set is-${i.stage}` : ""}`} value={i.stage || ""} disabled={disabled}
