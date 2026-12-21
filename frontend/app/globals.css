@@ -2211,3 +2211,5 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
 .commit-note-sha { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); }
 .commit-notes.is-dash { margin-top: 6px; display: inline-flex; width: 100%; } /* inline-flex: not struck through with a delivered item */
 .commit-notes.is-dash .commit-note-text { -webkit-line-clamp: unset; display: block; }
+.commit-notes.is-list { margin-top: 4px; display: inline-flex; width: 100%; } /* inline-flex: not struck through when done */
+.commit-notes.is-list .commit-note-sha { display: none; } /* the GitHub link below already names the commit */

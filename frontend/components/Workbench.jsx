@@ -1245,6 +1245,7 @@ function DeliverableList({ items, today, disabled, onSave }) {
                         <span className="wb-done-by"><Icon name="check" />Completed by {i.done_by_name}{i.done_at ? ` · ${fmtDate(i.done_at)}` : ""}</span>
                       </small>
                     )}
+                    <CommitNotes item={i} className="is-list" />
                     <Commits item={i} />
                   </span>
                 )}

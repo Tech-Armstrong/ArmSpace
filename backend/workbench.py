@@ -344,6 +344,7 @@ def board(viewer: str | None = None) -> dict:
                 "deliverables": [i for i in shared if _credited(i) == t["id"]],  # ticked by them, or theirs and open
             } for t in members],
         })
+    _fill_commit_notes(out)
     out.sort(key=lambda x: x["last_active"] or "", reverse=True)
     return {
         "statuses": STATUSES,
@@ -397,6 +398,27 @@ def _dump_shared(items: list[dict]) -> str:
 def _credited(item: dict) -> str | None:
     """Whose deliverable it counts as in the per-person views: who ticked it, else who it is for."""
     return item.get("done_by") if item.get("done") else item.get("owner")
+
+
+def _fill_commit_notes(projects: list[dict]) -> None:
+    """Commit links saved without their message (linked before messages were kept) get it from the GitHub log, so
+    the description shows in Sprints and on the dashboard."""
+    missing = [r for p in projects for i in p["deliverables"] for r in i.get("commits") or []
+               if isinstance(r, dict) and r.get("sha") and not r.get("message")]
+    shas = sorted({str(r["sha"])[:7] for r in missing})
+    if not shas:
+        return
+    from github_sync import note
+    g = db.github_commits
+    try:
+        with db.engine().connect() as c:
+            rows = c.execute(select(g.c.sha, g.c.message).where(or_(*[g.c.sha.like(f"{s}%") for s in shas]))).all()
+    except Exception:  # noqa: BLE001 - only the descriptions are missing then
+        return
+    found = {r.sha[:7]: note(r.message or "") for r in rows}
+    for r in missing:
+        if found.get(str(r["sha"])[:7]):
+            r["message"] = found[str(r["sha"])[:7]]
 
 
 def _named(items: list[dict], names: dict) -> list[dict]:
