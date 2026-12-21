@@ -139,17 +139,30 @@ export default function Workbench({ onMenu }) {
   const [error, setError] = useState("");
   const [arch, setArch] = useState(null); // project key: its architecture diagram, full screen
 
-  const load = useCallback(async () => {
-    setData((d) => ({ ...d, loading: true, error: "" }));
+  const latest = useRef({}); // project key -> number of its newest save
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setData((d) => ({ ...d, loading: true, error: "" }));
+    const asked = { ...latest.current };
     try {
       const res = await api.workbench();
+      // a save made while this was loading is newer than what came back: keep the page as it is then
+      if (Object.keys(latest.current).some((k) => latest.current[k] !== asked[k])) return;
       setData({ loading: false, error: "", statuses: res.statuses, projects: res.projects, team: res.team || [], claude: res.claude_code });
     } catch (e) {
-      setData((d) => ({ ...d, loading: false, error: e.message }));
+      if (!quiet) setData((d) => ({ ...d, loading: false, error: e.message }));
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // GitHub commits tick deliverables on the server: look again every 20 seconds while the page is open, and when
+  // it comes back into view
+  useEffect(() => {
+    const quiet = () => { if (document.visibilityState === "visible") load(true); };
+    const timer = setInterval(quiet, 20000);
+    document.addEventListener("visibilitychange", quiet);
+    window.addEventListener("focus", quiet);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", quiet); window.removeEventListener("focus", quiet); };
+  }, [load]);
 
   async function change(key, changes) {
     let before = null;
@@ -162,22 +175,25 @@ export default function Workbench({ onMenu }) {
         ...d,
         projects: d.projects.map((p) => {
           if (p.key !== key) return p;
-          if (changes.member) { // one person's lists
-            const { member, ...lists } = changes;
-            return { ...p, members: p.members.map((m) => (m.id === member ? { ...m, ...lists } : m)) };
+          if (changes.member) { // one person's agenda; deliverables are the whole team's one list
+            const { member, seen, deliverables, ...lists } = changes;
+            const shared = deliverables ? { deliverables: deliverables.map((d) => ({ owner: member, ...d })) } : {};
+            return { ...p, ...shared, members: p.members.map((m) => (m.id === member ? { ...m, ...lists } : m)) };
           }
           return { ...p, ...changes, ...(changes.name !== undefined ? { name: changes.name || p.folder } : {}) };
         }),
       };
     });
+    const turn = (latest.current[key] || 0) + 1; // a newer save of this project wins over an older reply
+    latest.current[key] = turn;
     try {
       const updated = await api.updateWorkbenchProject(key, changes);
-      setData((d) => ({ ...d, projects: d.projects.map((p) => (p.key === key ? updated : p)) }));
+      if (latest.current[key] === turn) setData((d) => ({ ...d, projects: d.projects.map((p) => (p.key === key ? updated : p)) }));
     } catch (e) {
-      if (before) setData((d) => ({ ...d, projects: before }));
+      if (before && latest.current[key] === turn) setData((d) => ({ ...d, projects: before }));
       setError(e.message);
     } finally {
-      setSaving("");
+      if (latest.current[key] === turn) setSaving("");
     }
   }
 
@@ -1106,7 +1122,7 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
                 {deliverables.length ? `${delivered}/${deliverables.length} delivered` : "In priority order"}
               </span>
             </header>
-            <DeliverableList items={deliverables} today={today} disabled={saving}
+            <DeliverableList items={deliverables} today={today} disabled={false}
               onSave={(items) => onChange({ deliverables: items, seen: deliverables.map((d) => d.id) })} />
           </div>
         </section>

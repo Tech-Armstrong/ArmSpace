@@ -109,13 +109,14 @@ def _commit_time(commit: dict) -> datetime | None:
     return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
 
 
-def _from_sessions(key: str, when: datetime | None, team: dict[str, str], project: dict | None) -> str | None:
+def _from_sessions(key: str, when: datetime | None, team: dict[str, str], project: dict | None,
+                   aliases: dict[str, str] | None = None) -> str | None:
     """Who made a commit that names nobody (everyone commits as the team login): the team member whose Claude Code
     session on this project was going on when it was made, or ended shortly before. Else, if only one person has
     ever worked on the project in Claude Code, them. None when it can't be told."""
     if when is not None and team:
         s = db.claude_sessions
-        aliases = workbench._aliases()
+        aliases = workbench._aliases() if aliases is None else aliases
         with db.engine().connect() as c:
             rows = c.execute(select(s.c.user_id, s.c.project, s.c.first_at, s.c.last_at).where(
                 s.c.user_id.in_(list(team)), s.c.last_at >= when - SESSION_BEFORE,
@@ -330,6 +331,7 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
                 projects = workbench.board()["projects"]
                 log(f"{repo}: new Workbench project {key}")
     project = next((p for p in projects if p["key"] == key), None)
+    aliases = workbench._aliases() if key and fresh else {}
     for c in commits:
         sha, message = c["id"], str(c.get("message") or "").strip()
         if sha in seen:
@@ -346,16 +348,22 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
             continue
         # who: a team member's own commit email / GITHUB_USERS, else (the team login) whose Claude Code session on
         # this project it was made in. Nobody known: the deliverables are still updated, just without a name.
-        member = _member(c, payload.get("pusher") or {}, team) or _from_sessions(key, _commit_time(c), team, project)
+        member = _member(c, payload.get("pusher") or {}, team) or _from_sessions(key, _commit_time(c), team, project, aliases)
         if not member:
             counts["no_member"] += 1
         groups.setdefault(member, []).append({"sha": sha, "message": message, "url": c.get("url")})
+    decisions, error = {}, None
+    if groups:  # one AI call for the whole push, whoever made each commit
+        open_items = [i for i in (project or {}).get("deliverables") or [] if not i.get("done")]  # the team's list
+        try:
+            decisions = decide(open_items, [c for g in groups.values() for c in g], llm)
+        except Exception as e:  # noqa: BLE001 - every commit of the push is recorded as failed below
+            error = e
     for member, group in groups.items():
         try:
-            row = next((p for p in projects if p["key"] == key), None)
-            open_items = [i for i in (row or {}).get("deliverables") or [] if not i.get("done")]  # the team's list
-            decisions = decide(open_items, group, llm)
-            results = _apply(key, member, decisions, group)
+            if error is not None:
+                raise error
+            results = _apply(key, member, {c["sha"]: decisions[c["sha"]] for c in group}, group)
             for c, r in zip(group, results):
                 records.append({"sha": c["sha"], "repo": repo[:255], "project_key": key, "user_id": member,
                                 "message": c["message"][:4000], "status": "done", "result": r[:2000]})

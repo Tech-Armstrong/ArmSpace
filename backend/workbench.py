@@ -576,19 +576,23 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
         values["architecture"] = json.dumps(diagram, ensure_ascii=False) if diagram else None
     lists = {f: _clean_items(changes[f], with_due=True) for f in ("agenda", "deliverables") if f in changes}
     member = str(changes.get("member") or "").strip().lower()
-    team_ids = {m["id"] for m in team()}
+    team_ids = {m["id"] for m in team()} if member else set()
     if "agenda" in lists and member not in team_ids:
         raise ValueError("Say whose list this is: a member of the team.")
     if member not in team_ids:
         member = None  # deliverables are the whole team's: a new one is for whoever adds it
     if not values and not lists:
         raise ValueError("Nothing to change.")
-    projects = board()["projects"]
-    aliases = _aliases()
-    key = _resolve(key, aliases)
-    if not any(p["key"] == key for p in projects):
-        raise LookupError("No such project.")
     w = db.workbench_projects
+    with db.engine().connect() as c:  # one read: renames and merges, and whether this project is stored already
+        rows = c.execute(select(w.c.key, w.c.merged_into)).all()
+    aliases = {r.key: r.merged_into for r in rows if r.merged_into}
+    key = _resolve(key, aliases)
+    projects = None
+    if new_name or not any(r.key == key and not r.merged_into for r in rows):
+        projects = board()["projects"]  # a project only seen in Claude Code work, or a rename that may clash
+        if not any(p["key"] == key for p in projects):
+            raise LookupError("No such project.")
     alias = None
     if new_name:
         alias = _key(new_name)
