@@ -31,6 +31,8 @@ import re
 import threading
 import time
 from datetime import date, datetime
+
+from datetime_tools import TZ  # India time (IST)
 from pathlib import Path
 
 import upcoming
@@ -329,7 +331,7 @@ def import_list(path: Path) -> int:
     """Read a client list file and make it the master list (monthly, from the command line). Returns the count."""
     found = parse_file(path.name, path.read_bytes())
     FOLDER.mkdir(parents=True, exist_ok=True)
-    doc = {"file": path.name, "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+    doc = {"file": path.name, "uploaded_at": datetime.now(TZ).isoformat(timespec="seconds"),
            "uploaded_by": "backend import", "clients": found}
     tmp = MASTER.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")

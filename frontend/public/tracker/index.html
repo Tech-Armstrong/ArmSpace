@@ -62,6 +62,19 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
 .dash-skeleton { opacity: .5; }
 </style>
 <script>
+// India time everywhere: istNow() is "now" as a Date whose local fields (getDate, getHours, ...) are the time in
+// India (IST), whatever time zone the device is set to. Use it for today / now; keep new Date().toISOString() for
+// saved-at stamps (exact moments, read back in IST by the server).
+window.istNow = (function () {
+  var f = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  return function () {
+    var p = {}; f.formatToParts(new Date()).forEach(function (x) { p[x.type] = x.value; });
+    return new Date(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+  };
+})();
+</script>
+<script>
 (function () {
   function sync() {
     var t = null;
@@ -117,7 +130,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     var el = document.getElementById('trk-status');
     if (el) { el.textContent = text; el.classList.toggle('is-bad', !!bad); }
   }
-  function stamp() { return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  function stamp() { return istNow().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
   function load() {
     return fetch('/api/tracker', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
       if (r.status === 401) throw new Error('Please sign in to ArmSpace again.');
@@ -278,7 +291,7 @@ body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-fami
     a.download = name; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   }
-  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function today() { var d = istNow(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function csvCell(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 
   window.__trackerStart = function () {
@@ -613,7 +626,7 @@ dash.calc('book', {
   fn: (clients, details, interactions) => {
     const GAP_DAYS = 30, REVIEW_MONTHS = 3, REMIND_DAYS = 7;
     const iso = (d) => d.toISOString().slice(0, 10);
-    const now = new Date();
+    const now = istNow();
     const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
     const parse = (s) => new Date(String(s).slice(0, 10) + 'T00:00:00Z');
     const addDays = (s, n) => { const d = parse(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
@@ -660,7 +673,7 @@ dash.calc('kpis', {
   description: 'Counts of clients by follow-up and review status, totals of AUM and SIPs, scheduled meetings, open reminders (due within 30 days or overdue) and references (a row without a count counts as one).',
   inputs: ['book', 'meetings', 'openReminders', 'references'],
   fn: (book, meetings, openReminders, references) => {
-    const now = new Date();
+    const now = istNow();
     const todayS = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10);
     const wk = new Date(todayS + 'T00:00:00Z'); wk.setUTCDate(wk.getUTCDate() + 6); const weekS = wk.toISOString().slice(0, 10);
     const open = meetings.filter((m) => m.date && (m.status || 'Scheduled') === 'Scheduled');
@@ -694,7 +707,7 @@ dash.calc('upcoming', {
   description: 'Meetings still marked Scheduled: from today on, plus past ones not yet closed, soonest first.',
   inputs: ['meetings'],
   fn: (meetings) => {
-    const now = new Date();
+    const now = istNow();
     const todayS = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10);
     return meetings
       .filter((m) => m.date && (m.status || 'Scheduled') === 'Scheduled')
@@ -709,7 +722,7 @@ dash.calc('openReminders', {
   description: 'Open reminders and next follow-ups from conversation notes that fall within the next 30 days, plus any overdue, soonest first. Later ones stay saved and appear here once they are 30 days away.',
   inputs: ['reminders', 'book'],
   fn: (reminders, book) => {
-    const now = new Date();
+    const now = istNow();
     const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
     const daysTo = (s) => Math.round((new Date(String(s).slice(0, 10) + 'T00:00:00Z') - today) / 864e5);
     const tasks = reminders
@@ -772,7 +785,7 @@ window.ADVfmt = {
   color: (status) => ({ 'Overdue': 'var(--color-bad)', 'Due today': 'var(--color-warn)', 'This week': 'var(--color-warn)', 'Due soon': 'var(--color-warn)', 'Upcoming': 'var(--color-ok)', 'On track': 'var(--color-ok)' }[status] || 'var(--cds-chart-muted)'),
   slug: (name) => String(name).trim().replace(/[^A-Za-z0-9_.~:@+-]/g, '_').slice(0, 120),
   pill: (status) => { const s = document.createElement('span'); s.className = 'adv-pill ' + window.ADVfmt.cls(status); s.textContent = status; return s; },
-  todayIso: () => { const n = new Date(); return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())).toISOString().slice(0, 10); },
+  todayIso: () => { const n = istNow(); return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())).toISOString().slice(0, 10); },
 };
 </script>
 
@@ -1203,7 +1216,7 @@ dash.draw('history', (ul) => {
     const curAum = Number(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).aum) || 0;
     const aumNow = num(getVal('#d-aum'));
     const curSip = Number(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).sip) || 0;
-    const sipNow = num(getVal('#d-sip')), handDay = new Date().toISOString().slice(0, 10);
+    const sipNow = num(getVal('#d-sip')), handDay = window.ADVfmt.todayIso();
     const aumStamp = { ...(aumNow !== curAum ? { aumAsOf: handDay, aumSource: 'Entered by hand' } : {}),
       ...(sipNow !== curSip ? { sipAsOf: handDay, sipSource: 'Entered by hand' } : {}) };
     saveDetails({ ...aumStamp, stage: getVal('#d-stage'), priority: getVal('#d-priority'), aum: aumNow, sip: num(getVal('#d-sip')), addSip: num(getVal('#d-addsip')), lastReview: rv, ...(((dash.data('details').data || []).find((r) => r.client === window.ADV.selected) || {}).lastReview !== rv ? { reviewDue: '' } : {}) }, btn);

@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { api } from "@/lib/api";
-import { formatDate } from "@/lib/utils";
+import { formatDate, istWall } from "@/lib/utils";
 import { addDays, dueText, fmtDate, mondayOf, sprintOf, todayIso } from "./Workbench";
 
 /*
@@ -73,7 +73,7 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
       <main className="dash-main">
         <header className="dash-head">
           <div>
-            <p className="dash-eyebrow">{formatDate(new Date(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p>
+            <p className="dash-eyebrow">{formatDate(istWall(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p>
             <h1>Tech &amp; Automation</h1>
             <p className="dash-lede">
               {data.loading && !data.today ? "Loading the team’s updates…" : (

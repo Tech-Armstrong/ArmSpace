@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import AddMore, { looksLikeDraft } from "./AddMore";
 import Icon from "./Icon";
-import { formatDate, markdownToHtml } from "@/lib/utils";
+import { formatDate, istWall, markdownToHtml } from "@/lib/utils";
 
 const STARTERS = [
   ["Today’s emails", "A brief of everything that arrived today", "Summarize the emails I received today."],
@@ -17,7 +17,7 @@ const STARTERS = [
 export function Welcome({ busy, onPick, onEod }) {
   return (
     <div className="welcome">
-      <p className="welcome-date">{formatDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</p>
+      <p className="welcome-date">{formatDate(istWall(), { weekday: "long", day: "numeric", month: "long" })}</p>
       <h2 className="welcome-title">What should we go through?</h2>
       <button type="button" className="eod-card" disabled={busy} onClick={onEod}>
         <span className="eod-card-icon"><Icon name="mail" /></span>
@@ -62,7 +62,7 @@ const MEETING_STARTERS = [
 export function MeetingsWelcome({ busy, connected, connecting, onPick, onConnect }) {
   return (
     <div className="welcome">
-      <p className="welcome-date">{formatDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</p>
+      <p className="welcome-date">{formatDate(istWall(), { weekday: "long", day: "numeric", month: "long" })}</p>
       <h2 className="welcome-title">Which meetings should we go through?</h2>
       {!connected ? (
         <button type="button" className="eod-card" disabled={connecting} onClick={onConnect}>

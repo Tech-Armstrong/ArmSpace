@@ -189,7 +189,7 @@
   G.sync = async function (d) {
     var res = await Promise.all([claude.use('db'), claude.use('user')]);
     var db = res[0], base = 'data/users/' + (await res[1].id()) + '/advisor/';
-    var now = new Date(), today = iso(now);
+    var now = istNow(), today = iso(now);
     var end = new Date(now); end.setDate(end.getDate() + 30);
     var horizon = iso(end);  // what the feed covers: today .. +30 days (tasks: overdue too)
     var stamp = new Date().toISOString();
@@ -330,7 +330,7 @@
   var editing = null; // null = form closed, {} = new meeting, {id, ...} = editing that meeting
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function today() { var d = istNow(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function statusOf(m) { return m.status || 'Scheduled'; }
   async function db() {
     var res = await Promise.all([claude.use('db'), claude.use('user')]);
@@ -1133,7 +1133,7 @@
   var intro = el('header', 'lg-intro');
   var hello = el('h1', 'lg-hello', 'Good day');
   var dateLine = el('p', 'lg-date');
-  var d = new Date();
+  var d = istNow();
   dateLine.textContent = d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   var brief = el('p', 'lg-brief');
   brief.setAttribute('data-draw', 'lg-brief');
@@ -1249,7 +1249,7 @@
   async function onboard(name, btn) {   // prospect -> existing client, client since this month
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     try {
-      var c = await ctx(), now = new Date();
+      var c = await ctx(), now = istNow();
       await saveDetails(c, name, { category: 'existing', onboarded: MONTHS[now.getMonth()] + ' ' + now.getFullYear(),
         convertedAt: now.toISOString().slice(0, 10) });
       if (editing && editing.client === name) editing = null;
@@ -1660,7 +1660,7 @@
   var editing = null; // null = form closed, {} = new reference, {id, ...} = editing that reference
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function today() { var d = istNow(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   async function db() {
     var res = await Promise.all([claude.use('db'), claude.use('user')]);
     return { db: res[0], uid: await res[1].id() };

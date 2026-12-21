@@ -5,7 +5,7 @@ import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { ManagerPicker, managerReady } from "./SignIn";
 import { api } from "@/lib/api";
-import { clockTime, formatDate, fromIso, isoDate } from "@/lib/utils";
+import { clockTime, formatDate, fromIso, isoDate, istWall, todayIso } from "@/lib/utils";
 
 const HR_ROLE = "Human Resources";
 const RM_ROLE = "Relationship Manager"; // only RMs get the Client Tracker
@@ -25,9 +25,9 @@ export default function Rail({
 }) {
   const [other, setOther] = useState("");
 
-  const today = useMemo(() => isoDate(new Date()), []);
+  const today = useMemo(() => todayIso(), []);
   const days = useMemo(() => {
-    const now = new Date();
+    const now = istWall();
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       return {
@@ -202,11 +202,11 @@ const SOURCE_HINTS = {
 function UpcomingMeetings({ upcoming, busy, onRefresh, onPick }) {
   const { loading, meetings, sources = {}, error } = upcoming || {};
   const groups = useMemo(() => {
-    const now = new Date();
+    const now = istWall();
     const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     const out = [];
     for (const m of meetings || []) {
-      const start = new Date(m.start);
+      const start = istWall(m.start);
       const key = isoDate(start);
       let g = out[out.length - 1];
       if (!g || g.key !== key) {
@@ -215,7 +215,7 @@ function UpcomingMeetings({ upcoming, busy, onRefresh, onPick }) {
         g = { key, label, items: [] };
         out.push(g);
       }
-      g.items.push({ ...m, startDate: start, live: !m.all_day && start <= now && (!m.end || new Date(m.end) > now) });
+      g.items.push({ ...m, startDate: start, live: !m.all_day && start <= now && (!m.end || istWall(m.end) > now) });
     }
     return out;
   }, [meetings]);
@@ -346,7 +346,7 @@ function ClientFolders({ loading, data, error, busy, onRefresh, onClient, onMeet
         <>
           <p
             className="clients-file"
-            title={`${data.file} · updated ${data.uploaded_at?.replace("T", " ")} · ${data.total} clients in the list`}
+            title={`${data.file} · updated ${data.uploaded_at?.slice(0, 16).replace("T", " ")} IST · ${data.total} clients in the list`}
           >
             {data.has_rm && data.rm_names?.length
               ? `${data.count} clients for ${rmLabel(data.rm_names, data.first_name)}`
@@ -407,7 +407,7 @@ function ClientFolders({ loading, data, error, busy, onRefresh, onClient, onMeet
                                 <button type="button" disabled={busy} onClick={() => onMeeting(c, m)}
                                   title={m.kind === "upcoming" ? "Upcoming: click for a prep brief" : "Click for the summary"}>
                                   <span className={`client-when${m.kind === "upcoming" ? " is-upcoming" : ""}`}>
-                                    {formatDate(new Date(m.start), { day: "numeric", month: "short" })}
+                                    {formatDate(istWall(m.start), { day: "numeric", month: "short" })}
                                   </span>
                                   <span className="client-title">{m.title}</span>
                                 </button>
@@ -576,7 +576,7 @@ function ClaudeCode() {
     }
   }
 
-  const last = info?.last_upload_at ? clockTime(new Date(info.last_upload_at)) : null;
+  const last = info?.last_upload_at ? clockTime(istWall(info.last_upload_at)) : null;
   return (
     <section className="apps claude-code" aria-label="Claude Code">
       <div className="rail-label">Claude Code</div>

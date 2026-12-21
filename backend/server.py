@@ -34,6 +34,12 @@ from urllib.parse import quote, urlparse
 from dotenv import load_dotenv
 
 load_dotenv()
+# Every time the app shows or writes is India time (IST), also on a server whose clock is UTC (Azure): the process
+# runs in AGENT_TIMEZONE, so even a plain datetime.now() is IST.
+os.environ["TZ"] = os.getenv("AGENT_TIMEZONE", "Asia/Kolkata")
+if hasattr(time, "tzset"):  # Linux / macOS (Azure App Service); Windows uses the PC's own zone
+    time.tzset()
+from datetime_tools import TZ  # noqa: E402 - India time (IST)
 import netfix  # noqa: E402,F401 - IPv4 first for every outgoing connection (see netfix.py)
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -1057,7 +1063,7 @@ async def upload_holidays(request: Request, file: UploadFile = File(...)):
         raise HTTPException(400, f"Couldn't read that file: {e}") from e
 
     company_holidays.FOLDER.mkdir(exist_ok=True)
-    stored = company_holidays.FOLDER / f"{datetime.now():%Y%m%d-%H%M%S} {name}"
+    stored = company_holidays.FOLDER / f"{datetime.now(TZ):%Y%m%d-%H%M%S} {name}"
     stored.write_bytes(data)  # newest file wins for its years when the folder is loaded again
     result = await run_in_threadpool(company_holidays.save, items, stored.name, user_id)
     return {
@@ -1202,7 +1208,7 @@ async def approve(body: ApproveIn, request: Request):
 @app.post("/api/notes")
 async def save_notes(body: NotesIn, request: Request):
     s = get_session(body.session_id, request)
-    now = datetime.now()
+    now = datetime.now(TZ)
     title = body.title.strip() or "Email summary"
     parts = [f"# {title}\n\n_Saved {now:%Y-%m-%d %H:%M} by {s['user_id']}_\n"]
     if body.summary.strip():

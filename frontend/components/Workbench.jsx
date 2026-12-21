@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Icon from "./Icon";
 import Architecture, { ArchThumb } from "./Architecture";
 import { api } from "@/lib/api";
+import { todayIso as istTodayIso } from "@/lib/utils";
 
 /*
  * Workbench (Tech & Automation team): the team's Claude Code projects (folders in each member's ~/.claude/projects).
@@ -36,9 +37,9 @@ const LARGE_UPTO = 2;
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 
+/** Today's date in India (IST), YYYY-MM-DD. */
 export function todayIso() {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  return istTodayIso();
 }
 
 export function fmtDate(iso, withYear = true) {

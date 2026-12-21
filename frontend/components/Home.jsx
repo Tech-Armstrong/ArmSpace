@@ -1,7 +1,7 @@
 "use client";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
-import { formatDate } from "@/lib/utils";
+import { formatDate, istWall } from "@/lib/utils";
 
 /** Shown right after sign-in: pick the Meetings workspace (Granola) or the EOD workspace (email reports). */
 export default function Home({ userId, granola, showTracker, showWorkbench, onPick, onSwitchUser, onPreviewDashboard }) {
@@ -12,7 +12,7 @@ export default function Home({ userId, granola, showTracker, showWorkbench, onPi
       <ThemeToggle className="theme-corner" />
       <div className="signin-inner home-inner">
         <Brand />
-        <p className="welcome-date home-date">{formatDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</p>
+        <p className="welcome-date home-date">{formatDate(istWall(), { weekday: "long", day: "numeric", month: "long" })}</p>
         <h1>{name ? `Hi ${name}, what are you working on?` : "What are you working on?"}</h1>
         <div className={`home-grid${showTracker && showWorkbench ? " has-4" : showTracker || showWorkbench ? " has-3" : ""}`}>
           <button type="button" className="home-card" onClick={() => onPick("meetings")}>

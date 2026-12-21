@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon";
+import { istWall } from "@/lib/utils";
 
 /*
  * Architecture: a project's architecture diagram, shared by the team (saved with the project).
@@ -1143,7 +1144,7 @@ function Overview({ project, diagram, whoName, play, rec, onSummary, onPlay, onR
   const [sure, setSure] = useState(false);
   const counts = Object.keys(KINDS).map((k) => [k, diagram.nodes.filter((n) => n.kind === k).length]).filter(([, n]) => n);
   const guesses = diagram.nodes.filter(inferred).length;
-  const when = diagram.updated_at ? new Date(diagram.updated_at) : null;
+  const when = diagram.updated_at ? istWall(diagram.updated_at) : null;
   return (
     <div className="arch-panel">
       <PanelHead kicker="Architecture" title={<h2 className="arch-panel-title">{project.name}</h2>} />

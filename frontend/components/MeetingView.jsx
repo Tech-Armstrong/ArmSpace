@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "./Icon";
 import { api } from "@/lib/api";
-import { clockTime, formatDate, markdownToHtml, storage } from "@/lib/utils";
+import { clockTime, formatDate, istWall, markdownToHtml, storage } from "@/lib/utils";
 
 // Validated categorical palette (from the Meeting Transcriber; passes adjacent CVD checks for up to 8 slices).
 const TOPIC_COLORS = ["#2a78d6", "#008300", "#e87ba4", "#eda100", "#1baf7a", "#eb6834", "#4a3aa7", "#e34948"];
@@ -140,8 +140,8 @@ export function DayMeetings({ iso, onOpen }) {
       )}
       <ul className="mtg-list">
         {state.meetings.map((m) => {
-          const start = new Date(m.start);
-          const end = m.end ? new Date(m.end) : null;
+          const start = istWall(m.start);
+          const end = m.end ? istWall(m.end) : null;
           return (
             <li key={m.granola_id}>
               <button type="button" className="mtg-card" onClick={() => onOpen(m)}>
@@ -495,7 +495,7 @@ export default function MeetingView({ meeting, onAsk, busy }) {
   }, [meeting.granola_id, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const split = useMemo(() => splitNotes(notes?.markdown), [notes?.markdown]);
-  const start = new Date(meeting.start);
+  const start = istWall(meeting.start);
   const info = notes?.meeting || {};
   const client = info.client;
   const people = info.people?.length ? info.people : meeting.people || [];

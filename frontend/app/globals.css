@@ -2052,16 +2052,19 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
 .preview-body.is-editable:focus { outline: 2px solid var(--focus); }
 
 /* EOD review: the Interns' Daily Work Report rows (start, end, execution time, status) */
+.wr-edit-wrap { overflow-x: auto; }
 .wr-edit { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
 .wr-edit th { text-align: left; font-weight: 500; color: var(--ink-3); padding: 4px 6px; border-bottom: 1px solid var(--rule); }
 .wr-edit td { padding: 4px 6px; border-bottom: 1px solid var(--rule); color: var(--ink-2); vertical-align: middle; }
 .wr-edit .wr-task { color: var(--ink); min-width: 140px; }
 .wr-edit .wr-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.wr-edit input, .wr-edit select {
+.wr-edit .wr-next { min-width: 200px; }
+.wr-edit textarea { width: 100%; resize: vertical; min-height: 34px; line-height: 1.35; }
+.wr-edit input, .wr-edit select, .wr-edit textarea {
   font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--rule-strong);
   border-radius: 6px; padding: 3px 6px;
 }
-.wr-edit input:focus, .wr-edit select:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+.wr-edit input:focus, .wr-edit select:focus, .wr-edit textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; }
 .wr-edit tr.is-bad .wr-time { color: var(--no); }
 
 /* EOD review: the Daily Work Report as it will be attached ("View Excel") */

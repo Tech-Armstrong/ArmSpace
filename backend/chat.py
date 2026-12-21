@@ -6,6 +6,8 @@ import os
 import sys
 import uuid
 from datetime import datetime
+
+from datetime_tools import TZ
 from pathlib import Path
 
 from langchain_core.messages import HumanMessage
@@ -30,7 +32,7 @@ OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", Path(__file__).parent / "outputs"))  #
 def new_transcript(user_id: str) -> Path:
     """One markdown file per chat session, e.g. outputs/alice-20261123-143005.md."""
     OUTPUT_DIR.mkdir(exist_ok=True)
-    started = datetime.now()
+    started = datetime.now(TZ)
     safe_id = "".join(c if c.isalnum() or c in "-_." else "_" for c in user_id)
     path = OUTPUT_DIR / f"{safe_id}-{started:%Y%m%d-%H%M%S}.md"
     path.write_text(f"# Agent session: {user_id}\n\nStarted {started:%Y-%m-%d %H:%M:%S}\n", encoding="utf-8")
@@ -38,7 +40,7 @@ def new_transcript(user_id: str) -> Path:
 
 
 def append_turn(path: Path, question: str, answer: str, todos: list[dict]) -> None:
-    parts = [f"\n---\n\n## {datetime.now():%H:%M:%S} · You\n\n{question}\n\n## Agent\n\n{answer}\n"]
+    parts = [f"\n---\n\n## {datetime.now(TZ):%H:%M:%S} · You\n\n{question}\n\n## Agent\n\n{answer}\n"]
     if todos:
         marks = {"completed": "x", "in_progress": "~", "pending": " "}
         parts.append("\n**Plan**\n\n" + "\n".join(f"- [{marks.get(t['status'], ' ')}] {t['content']}" for t in todos) + "\n")

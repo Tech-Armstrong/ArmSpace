@@ -19,6 +19,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+
+from datetime_tools import TZ  # India time (IST)
 from pathlib import Path
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -399,7 +401,7 @@ def analyse(transcript: str, meta: dict, client_meeting: bool) -> dict:
     return {
         "template": template.get("name", template_file), "template_file": template_file, "markdown": markdown,
         "entities": found, "topics": topics, "sentiment": tone, "duration_seconds": total,
-        "version": NOTES_VERSION, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "version": NOTES_VERSION, "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
     }
 
 

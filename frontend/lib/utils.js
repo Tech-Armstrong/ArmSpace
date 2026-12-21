@@ -50,6 +50,25 @@ export const storage = {
   },
 };
 
+// ---------- dates and times: always India time (IST), whatever time zone the device is set to ----------
+// Every date the app shows is an "IST wall-clock" Date: its local fields (getHours, getDate, ...) are the time in
+// India. istWall() is now; istWall(serverTimestamp) is that moment in India. Build them only with istWall (never
+// pass one through istWall twice), and format them with formatDate / clockTime / isoDate as before.
+export const IST = "Asia/Kolkata";
+const IST_PARTS = new Intl.DateTimeFormat("en-GB", {
+  timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  second: "2-digit", hourCycle: "h23",
+});
+export function istWall(value = Date.now()) {
+  const t = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(t.getTime())) return t;
+  const p = Object.fromEntries(IST_PARTS.formatToParts(t).map((x) => [x.type, x.value]));
+  return new Date(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+}
+
+/** Today's date in India, YYYY-MM-DD. */
+export const todayIso = () => isoDate(istWall());
+
 export function isoDate(d) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
@@ -63,7 +82,7 @@ export function formatDate(d, opts) {
   return d.toLocaleDateString("en-GB", opts);
 }
 
-export function clockTime(d = new Date()) {
+export function clockTime(d = istWall()) {
   return d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 }
 

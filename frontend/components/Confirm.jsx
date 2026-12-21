@@ -77,9 +77,11 @@ ${editedBody}`;
   if (editedRows) {
     out += `
 
-I set these start/end times and statuses for the Daily Work Report. Keep them exactly in work_rows:
+I set these start/end times, statuses and next plans for the Daily Work Report. Keep them exactly in ` +
+      `work_rows, and use the same next plans in the report's Next Plan of Action:
 ` +
-      editedRows.map((r) => `- ${r.activity}: ${r.start || "?"} to ${r.end || "?"}, ${r.status}`).join("\n");
+      editedRows.map((r) => `- ${r.activity}: ${r.start || "?"} to ${r.end || "?"}, ${r.status}` +
+        `${r.next_plan && r.next_plan !== "-" ? `; next plan: ${r.next_plan}` : ""}`).join("\n");
   }
   return out;
 }
@@ -169,9 +171,10 @@ function ReportRowsEditor({ file, rows, locked, onChange }) {
         <span className="attach-name">{file.name}</span>
         <span className="attach-size">Daily Work Report · {rows.length} row{rows.length === 1 ? "" : "s"} for {file.day}</span>
       </div>
+      <div className="wr-edit-wrap">
       <table className="wr-edit">
         <thead>
-          <tr><th>Task</th><th>Start</th><th>End</th><th>Execution time</th><th>Status</th></tr>
+          <tr><th>Task</th><th>Start</th><th>End</th><th>Execution time</th><th>Status</th><th>Next plan of action</th></tr>
         </thead>
         <tbody>
           {rows.map((r, i) => {
@@ -191,11 +194,17 @@ function ReportRowsEditor({ file, rows, locked, onChange }) {
                     {[...new Set([...statuses, r.status].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </td>
+                <td className="wr-next">
+                  <textarea rows={2} value={r.next_plan === "-" ? "" : r.next_plan || ""} disabled={locked} maxLength={1000}
+                    placeholder="What's next for this task" aria-label={`Next plan of action for ${r.activity}`}
+                    onChange={(e) => set(i, { next_plan: e.target.value })} />
+                </td>
               </tr>
             );
           })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

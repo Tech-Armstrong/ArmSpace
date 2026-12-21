@@ -45,6 +45,8 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 
+from datetime_tools import TZ  # India time (IST)
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -209,7 +211,7 @@ def _store_tx(tx, user_id: str, user_name: str, m: dict, notes: dict, chars: int
         "tracker_note": (notes.get("short") or {}).get("note") or None,
         "tracker_next": (notes.get("short") or {}).get("next_step") or None,
         "summary_version": notes.get("version") or SUMMARY_VERSION, "llm_model": os.getenv("AZURE_OPENAI_DEPLOYMENT"),
-        "summarized_at": datetime.now().astimezone(),
+        "summarized_at": datetime.now(TZ),
     }
     tx.run("""MERGE (u:User {id: $user_id}) SET u.name = $user_name
               MERGE (m:Meeting {id: $id}) SET m += $props
