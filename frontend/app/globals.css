@@ -199,6 +199,27 @@ body.notes-open .shell { grid-template-columns: var(--rail-w) minmax(0, 1fr) var
 /* rail */
 .rail { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); background: var(--paper); }
 .rail-top { padding: 18px 16px 14px; display: flex; flex-direction: column; gap: 14px; }
+.rail-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.rail-collapse {
+  flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-3); cursor: pointer; transition: background .15s, color .15s;
+}
+.rail-collapse:hover { background: var(--ask); color: var(--ink); }
+.rail-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rail-collapse .icon svg { width: 18px; height: 18px; }
+/* Folded: a strip with the logo, the button to open it again and the workspace tabs as icons. */
+@media (min-width: 861px) {
+  body.rail-collapsed { --rail-w: 64px; }
+  body.rail-collapsed .rail { overflow: hidden; }
+  body.rail-collapsed .rail-top { padding: 16px 10px; align-items: center; }
+  body.rail-collapsed .rail-brand { flex-direction: column; gap: 12px; }
+  body.rail-collapsed .rail-brand .brand-name { display: none; }
+  body.rail-collapsed .mode-switch { grid-template-columns: 1fr; width: 100%; }
+  body.rail-collapsed .mode-tab { justify-content: center; padding-left: 0; padding-right: 0; }
+  body.rail-collapsed .mode-tab span { display: none; }
+  body.rail-collapsed .rail > :not(.rail-top), body.rail-collapsed .rail-top > :not(.rail-brand):not(.mode-switch) { display: none; }
+}
+@media (max-width: 860px) { .rail-collapse { display: none; } }
 .rail-new {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px;
   border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--raised); cursor: pointer;

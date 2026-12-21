@@ -18,12 +18,26 @@ const short = (iso) => formatDate(fromIso(iso), { day: "numeric", month: "short"
  * another date (write its EOD or mark leave); upcoming company holidays (HR can upload the list); who gets the EOD
  * (change manager); account. Leave days and holidays are skipped: no EOD can be started for them from here.
  */
+const RAIL_KEY = "rail-collapsed";
+
 export default function Rail({
   userId, role, activeDay, busy, leaveDays, holidays, onNewChat, onEod, onToggleLeave, onUploadHolidays,
   manager, eod, onSetManager, onSwitchUser, apps = [], onConnectApp, mode = "eod", onMode, onTeam = false, onMeetings,
   upcomingMeetings, onRefreshUpcoming, onPrepMeeting, clientFolders,
 }) {
   const [other, setOther] = useState("");
+  const [collapsed, setCollapsed] = useState(false); // the rail folded to a strip of icons (remembered on this device)
+  useEffect(() => {
+    try { setCollapsed(localStorage.getItem(RAIL_KEY) === "1"); } catch { /* private mode: starts open */ }
+  }, []);
+  useEffect(() => {
+    document.body.classList.toggle("rail-collapsed", collapsed);
+    return () => document.body.classList.remove("rail-collapsed");
+  }, [collapsed]);
+  const toggleRail = () => setCollapsed((c) => {
+    try { localStorage.setItem(RAIL_KEY, c ? "0" : "1"); } catch { /* still folds for this visit */ }
+    return !c;
+  });
 
   const today = useMemo(() => todayIso(), []);
   const days = useMemo(() => {
@@ -53,7 +67,13 @@ export default function Rail({
   return (
     <nav className="rail" aria-label="Days">
       <div className="rail-top">
-        <Brand size="sm" />
+        <div className="rail-brand">
+          <Brand size="sm" />
+          <button type="button" className="rail-collapse" onClick={toggleRail} aria-expanded={!collapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+            <Icon name="sidebar" />
+          </button>
+        </div>
         <div className={`mode-switch${tabs.length === 4 ? " is-4" : tabs.length === 3 ? " has-3" : ""}`} role="tablist" aria-label="Workspace">
           {tabs.map(([key, label, icon]) => (
             <button
@@ -64,6 +84,8 @@ export default function Rail({
               className={`mode-tab${mode === key ? " is-active" : ""}`}
               disabled={busy}
               onClick={() => mode !== key && onMode(key)}
+              title={collapsed ? label : undefined}
+              aria-label={collapsed ? label : undefined}
             >
               <Icon name={icon} />
               <span>{label}</span>
