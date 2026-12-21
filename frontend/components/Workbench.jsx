@@ -976,8 +976,11 @@ function Sprints({ projects, onOpen }) {
   const sunday = addDays(monday, 6);
   const range = `${fmtDate(monday, false)} – ${fmtDate(sunday, sunday.slice(0, 4) !== today.slice(0, 4))}`;
   const current = monday === thisWeek;
+  const [shown, setShown] = useState(null); // the card opened in the pop-up: { ...deliverable, col }
   return (
     <div className="wb-sprints">
+      {shown && <SprintTask item={shown} today={today} onClose={() => setShown(null)}
+        onOpen={() => { setShown(null); onOpen(shown.project.key, shown.member.id); }} />}
       <header className="wb-sprint-head">
         <div className="wb-sprint-nav">
           <button type="button" className="icon-btn" aria-label="Previous week" onClick={() => setMonday(addDays(monday, -7))}>
@@ -1007,8 +1010,8 @@ function Sprints({ projects, onOpen }) {
             <div className="wb-col-list">
               {cols[c.key].map((d) => (
                 <article key={`${d.project.key}:${d.member.id}:${d.id}`} className="wb-card wb-sprint-card" tabIndex={0}
-                  onClick={() => onOpen(d.project.key, d.member.id)}
-                  onKeyDown={(e) => { if (e.key === "Enter") onOpen(d.project.key, d.member.id); }}
+                  onClick={() => setShown({ ...d, col: c })}
+                  onKeyDown={(e) => { if (e.key === "Enter") setShown({ ...d, col: c }); }}
                   aria-label={`${d.text}, ${d.member.name} on ${d.project.name}`}>
                   <span className="wb-card-desc">{d.text}</span>
                   <CommitNotes item={d} />
@@ -1027,6 +1030,64 @@ function Sprints({ projects, onOpen }) {
           </section>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** A sprint card in full: the deliverable, who and where, and every commit's whole description. */
+function SprintTask({ item: d, today, onClose, onOpen }) {
+  const box = useRef(null);
+  const back = useRef(typeof document !== "undefined" ? document.activeElement : null);
+  useEffect(() => {
+    box.current?.focus();
+    const esc = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", esc);
+    const opener = back.current;
+    return () => { document.removeEventListener("keydown", esc); opener?.focus?.(); };
+  }, [onClose]);
+  const commits = (d.commits || []).filter((r) => r && r.sha);
+  const late = !d.done && d.due && d.due < today;
+  return (
+    <div className="wb-task-scrim" onClick={onClose}>
+      <section className="wb-task" role="dialog" aria-modal="true" aria-labelledby="wb-task-title" tabIndex={-1} ref={box}
+        onClick={(e) => e.stopPropagation()}>
+        <header className="wb-task-head">
+          <span className={`${d.col.cls} wb-task-state`}><span className="wb-status"><i aria-hidden="true" />{d.col.title}</span></span>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+        </header>
+        <h2 id="wb-task-title" className="wb-task-title">{d.text}</h2>
+        <p className="wb-task-who">
+          <Avatar member={d.member} size="xs" />
+          <span>{d.member.name} · <strong>{d.project.name}</strong></span>
+        </p>
+        <dl className="wb-task-facts">
+          {d.since && <><dt>{d.col.key === "done" ? "Delivered" : d.col.key === "planned" ? "Added" : "Since"}</dt><dd>{fmtDate(d.since)}</dd></>}
+          {d.due && <><dt>Due</dt><dd className={late ? "wb-late-text" : ""}>{dueText(d.due, today)}</dd></>}
+          {d.done && d.done_by_name && <><dt>Completed by</dt><dd>{d.done_by_name}{d.done_at ? ` · ${fmtDate(d.done_at)}` : ""}</dd></>}
+        </dl>
+        <div className="wb-task-desc">
+          <h3>Description</h3>
+          {commits.some((r) => r.message) ? (
+            <ul className="wb-task-commits">
+              {commits.filter((r) => r.message).map((r) => (
+                <li key={r.sha}>
+                  <p>{r.message}</p>
+                  <span className="commit-note-sha">
+                    {r.url ? <a href={r.url} target="_blank" rel="noreferrer noopener">GitHub · {r.sha}</a> : r.sha}
+                    {r.at ? ` · ${fmtDate(r.at, false)}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="wb-faint">No commit description yet. It is filled in from the GitHub commit that works on this deliverable.</p>
+          )}
+        </div>
+        <footer className="wb-task-foot">
+          <button type="button" className="btn btn-sm" onClick={onClose}>Close</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onOpen}>Open in project</button>
+        </footer>
+      </section>
     </div>
   );
 }

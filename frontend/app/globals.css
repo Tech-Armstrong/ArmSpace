@@ -2237,3 +2237,26 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
 .commit-notes.is-dash .commit-note-text { -webkit-line-clamp: unset; display: block; }
 .commit-notes.is-list { margin-top: 4px; display: inline-flex; width: 100%; } /* inline-flex: not struck through when done */
 .commit-notes.is-list .commit-note-sha { display: none; } /* the GitHub link below already names the commit */
+
+/* Sprints: a card opened in full (the deliverable and its commits' whole descriptions) */
+.wb-task-scrim { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px;
+  background: rgba(14, 20, 25, .38); animation: wb-task-fade .14s ease-out; }
+.wb-task { width: min(620px, 100%); max-height: min(82vh, 760px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  padding: 18px 22px 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--raised); box-shadow: var(--shadow); outline: none; }
+.wb-task-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wb-task-state .wb-status { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.wb-task-title { margin: 0; font-size: 19px; line-height: 1.35; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.wb-task-who { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--ink-2); }
+.wb-task-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
+.wb-task-facts dt { color: var(--ink-3); }
+.wb-task-facts dd { margin: 0; color: var(--ink); }
+.wb-task-desc { border-top: 1px solid var(--rule); padding-top: 12px; }
+.wb-task-desc h3 { margin: 0 0 8px; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.wb-task-commits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.wb-task-commits li { padding-left: 10px; border-left: 2px solid var(--rule-strong); }
+.wb-task-commits p { margin: 0 0 4px; font-size: 13.5px; line-height: 1.55; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
+.wb-task-commits a { color: var(--accent); text-decoration: none; }
+.wb-task-commits a:hover { text-decoration: underline; }
+.wb-task-foot { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--rule); padding-top: 12px; }
+@keyframes wb-task-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .wb-task-scrim { animation: none; } }
