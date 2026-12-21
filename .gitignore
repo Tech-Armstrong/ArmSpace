@@ -52,6 +52,7 @@ frontend/public/tracker/data.js
 master.json
 # hand-placed holiday lists stay tracked (HR uploads, "YYYYMMDD-HHMMSS <file>", stay ignored by the rule above)
 !backend/holidays/*.xlsx
+!backend/templates/*.xlsx
 !backend/holidays/*.csv
 backend/holidays/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*
 

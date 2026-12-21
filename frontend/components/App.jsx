@@ -747,7 +747,7 @@ export default function App() {
               {items.map((it) => {
                 if (it.kind === "ask") return <Ask key={it.id} text={it.text} />;
                 if (it.kind === "error") return <Notice key={it.id} message={it.message} />;
-                if (it.kind === "confirm") return <Confirm key={it.id} approvals={it.approvals} onSubmit={approve} />;
+                if (it.kind === "confirm") return <Confirm key={it.id} approvals={it.approvals} onSubmit={approve} getSession={() => sessionGetter.current()} />;
                 return (
                   <Reply
                     key={it.id}

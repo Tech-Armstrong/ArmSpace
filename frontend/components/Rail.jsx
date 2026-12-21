@@ -169,7 +169,7 @@ export default function Rail({
         </div>
 
         {role === TECH_ROLE && <ClaudeCode />}
-        {role === TECH_ROLE && <WorkReport />}
+        {(role === TECH_ROLE || role === "Intern") && <WorkReport />}
         {role === TECH_ROLE && <SharedProfiles />}
         <Holidays upcoming={upcoming} isHR={role === HR_ROLE} onUpload={onUploadHolidays} />
         <EodRecipients manager={manager} eod={eod} onSave={onSetManager} />
@@ -650,7 +650,8 @@ function ClaudeCode() {
 
 /**
  * The user's Daily Work Report: their own copy of the company template (WORK_REPORT_TEMPLATE on the server), with
- * the day's rows added (one per heading) and attached to every EOD they send (backend/work_report.py). Nothing to
+ * the day's rows added (one per heading) and attached to every EOD they send (backend/work_report.py). Tech & Automation
+ * and Interns (their own EOD Report sheet) get it. Nothing to
  * upload; Download gets the latest version.
  */
 function WorkReport() {

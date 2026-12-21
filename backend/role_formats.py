@@ -54,6 +54,34 @@ per section; everything else in the general EOD shape stays (greeting, intro lin
   The app writes these rows into the user's Daily Work Report workbook and attaches it to the email. Never mention
   the workbook, the attachment or time taken in the email body.""",
     },
+    "Intern": {
+        "eod": """EOD format for this user (Intern) - use this INSTEAD of the general rule of 3-4 lines per section;
+everything else in the general EOD shape stays (greeting, intro line, numbered bold headings "<Task> – <status>",
+Next Plan of Action, Regards):
+- Under EVERY numbered heading write ONE short paragraph of 2-3 sentences (about 35-60 words in total), in the first
+  person and past tense: what was studied, analysed, prepared or delivered, for whom, and the result. Name the fund,
+  client, report or model. In HTML that is a single <p> right after the heading's <p><strong>…</strong></p>: never
+  one <p> per sentence, no bullets.
+- One heading per task. Write the work, not the email: "Prepared the risk profile summary for Mr. Shah" - never
+  "Received an email from Rahul asking for...". Leave out newsletters, notifications and threads with no work.
+- Each heading is "<Task> – <Completed / In progress>". When the user adds points, put each into its heading's
+  paragraph or a new heading.
+- EOD Report rows: the app writes one row per numbered heading into the user's EOD Report workbook and attaches it to
+  the email. When you call send_eod_report, ALWAYS also pass report_date (YYYY-MM-DD) and work_rows with exactly ONE
+  row per numbered heading, in the same order:
+  * activity: the heading's task without the status, e.g. "APEX Long Short Fund Analysis"
+  * description: that heading's paragraph
+  * client: the client the task was for (normal case), or "Internal" for research, learning and internal work
+  * assigned_by: who gave the task (the RM or colleague who asked, first name), "-" if not known
+  * activity_type: one of the sheet's Activity Types (listed in the send_eod_report tool), e.g. learning a topic is
+    "Training / Learning", fund or market research is "Research / Analysis"
+  * weight: the task's share of the working day as a percentage (all rows together about 100), from how much work
+    it was. The app lays the working day out from these weights into Start and End times.
+  * start / end: only when the user told you the times ("HH:MM"); otherwise leave them out
+  * status: "Completed" or "WIP (Work in Progress)" (or another status from the tool's list), matching the heading
+  * next_plan: that task's next step (the matching Next Plan of Action line), or "-"
+  Never mention the workbook, the attachment or any times in the email body.""",
+    },
     "Relationship Manager": {
         "eod": """EOD format for this user (Relationship Manager) - use this INSTEAD of the general rule of 3-4 lines
 per section; everything else in the general EOD shape stays (greeting, intro line, numbered bold headings,

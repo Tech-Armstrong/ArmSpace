@@ -211,6 +211,21 @@ export const api = {
   upcoming: (refresh) => get(`/api/meetings/upcoming${refresh ? "?refresh=1" : ""}`),
   // EOD edited in the approval card -> the body exactly as it will be sent (times and summary worked out)
   normalizeEod: (bodyHtml) => post("/api/eod/normalize", { body_html: bodyHtml }),
+  /** The Daily Work Report as it would be attached to a pending EOD (with the card's edits): a table to show. */
+  eodWorkReport: (req) => post("/api/eod/work-report/preview", req, 60_000),
+  /** The same workbook as an .xlsx file: { blob, name }. */
+  eodWorkReportFile: async (req) => {
+    const res = await fetch("/api/eod/work-report/preview", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...req, download: true }),
+    }).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
+    }
+    const name = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get("Content-Disposition") || "")?.[1];
+    return { blob: await res.blob(), name: name ? decodeURIComponent(name) : "Daily_Work_Report.xlsx" };
+  },
   chat: async (sessionId, message) =>
     waitForTurn(sessionId, await post("/api/chat", { session_id: sessionId, message })),
   approve: async (sessionId, decisions) =>

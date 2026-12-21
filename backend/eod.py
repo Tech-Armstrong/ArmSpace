@@ -170,16 +170,24 @@ def _report_day(value, subject: str = "") -> "date | None":
 
 
 def _uses_work_report(user_id: str) -> bool:
-    """Tech & Automation EODs always carry the Daily Work Report."""
-    return auth.get_role(user_id) == "Tech & Automation"
+    """Tech & Automation and Intern EODs always carry the Daily Work Report."""
+    import work_report
+
+    return auth.get_role(user_id) in work_report.ROLES
 
 
 def _work_rows(user_id: str, args: dict) -> list[dict]:
     import work_report
 
+    if args.get("final_rows"):  # the rows as the user edited them in the approval card: used as they are
+        return work_report.user_rows(args["final_rows"])
     if not _uses_work_report(user_id):
         return work_report.clean_rows(args.get("work_rows"))
     rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"))
+    doc = work_report.get(user_id) if rows else None
+    hours = work_report.working_hours(doc["data"]) if doc and "start" in work_report.describe(doc["data"])["columns"] else None
+    if hours:  # a sheet with Start / End Time (the Interns'): the working day laid out task after task
+        return work_report.schedule(rows, *hours)
     return work_report.allocate_times(rows)  # the 8:30 working day split by each task's weight
 
 
@@ -192,10 +200,19 @@ def _work_report_preview(user_id: str, args: dict) -> dict:
         return {"work_report": "Not attached: the report has no numbered headings to fill in."}             if _uses_work_report(user_id) else {}
     day = _report_day(args.get("report_date"), args.get("subject", ""))
     if not work_report.get(user_id):
-        return {"work_report": f"Not attached: the Daily Work Report template isn't at {work_report.TEMPLATE}."}
+        return {"work_report": f"Not attached: the Daily Work Report template isn't at {work_report.template_path(user_id)}."}
     # shown in the card's attachment list (as a file), with the rows it adds
-    return {"work_report_file": {"name": work_report.attachment_name(day), "day": f"{day:%d %b %Y}",
-                                 "rows": [{k: r[k] for k in ("activity", "time_taken", "status")} for r in rows]}}
+    timed = any(r.get("start") for r in rows)  # the Interns' sheet: Start / End Time, editable in the card
+    out = {"name": work_report.attachment_name(day), "day": f"{day:%d %b %Y}",
+           "rows": [{"activity": r["activity"], "status": r["status"],
+                     "time_taken": f"{r['start']}–{r['end']}" if r.get("start") else r["time_taken"]} for r in rows]}
+    if timed:
+        doc = work_report.get(user_id)
+        listed = work_report.dropdown_lists(doc["data"]).get("status") if doc else None
+        for r in rows:  # the sheet's own words, so the dropdown shows the right entry
+            r["status"] = work_report.sheet_status(r["status"], listed)
+        out["editable"] = {"rows": rows, "statuses": work_report.status_choices(listed)}
+    return {"work_report_file": out}
 
 
 def final_body(body_html: str) -> str:
@@ -205,8 +222,9 @@ def final_body(body_html: str) -> str:
     return fix_back_office_summary(body_html)
 
 
-def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
-    """The day's rows written into the user's workbook, saved to a temporary file for the email (None if not used)."""
+def filled_work_report(user_id: str, args: dict) -> "tuple[object, list[dict], bytes] | None":
+    """(day, rows, workbook bytes): the user's workbook with the day's rows written in, exactly as it would be
+    attached. None when the report has no rows or there is no workbook."""
     import work_report
 
     rows = _work_rows(user_id, args)
@@ -214,7 +232,17 @@ def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
     doc = work_report.get(user_id) if rows else None
     if not doc:
         return None
-    data, _ = work_report.fill(doc["data"], day, rows)
+    return day, rows, work_report.fill(doc["data"], day, rows)[0]
+
+
+def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
+    """The day's rows written into the user's workbook, saved to a temporary file for the email (None if not used)."""
+    import work_report
+
+    filled = filled_work_report(user_id, args)
+    if not filled:
+        return None
+    day, _, data = filled
     folder = UPLOAD_DIR / "_generated" / _user_dir(user_id).name
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / work_report.attachment_name(day)
@@ -223,7 +251,7 @@ def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
 
 
 def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None = None,
-         report_date: str | None = None, work_rows: list | None = None) -> dict:
+         report_date: str | None = None, work_rows: list | None = None, final_rows: list | None = None) -> dict:
     from composio.core.models._files import FileUploadable
 
     from composio_setup import client
@@ -234,7 +262,8 @@ def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None 
     c = client()
     files = list_attachments(user_id)
     workbook = _work_report_file(user_id, {"subject": subject, "body_html": body_html,
-                                           "report_date": report_date, "work_rows": work_rows})
+                                           "report_date": report_date, "work_rows": work_rows,
+                                           "final_rows": final_rows})
     if workbook:
         files = [*files, {"name": workbook[0].name, "path": workbook[0]}]
     if files:  # upload exactly the user's files to Composio, then hand Gmail their {name, mimetype, s3key}
@@ -272,10 +301,43 @@ TECH_ROWS_DOC = """
                 Report workbook and attaches it; never mention it or any times in the body."""
 
 
+INTERN_ROWS_DOC = """
+            work_rows: REQUIRED for this user (Intern): exactly one row per numbered heading, in order,
+                {{activity, description, client, assigned_by, activity_type, weight, status, next_plan, start, end}}.
+                client: the client the task was for, or "Internal". assigned_by: who gave the task (an RM or
+                colleague, first name){rms}; "-" if not known. activity_type: exactly one of {types}.
+                status: {statuses}. weight: that task's share of the day as a percentage (all rows together about
+                100), judged from how much work it was. start / end: "HH:MM" ONLY when the user gave the times;
+                otherwise leave them out and the app lays the working day out task by task from the weights.
+                The app writes the rows into the user's EOD Report workbook and attaches it; never mention it or
+                any times in the body."""
+
+
+def _intern_rows_doc(user_id: str) -> str:
+    """The Intern's work_rows contract, with the dropdown lists of their own workbook."""
+    import work_report
+
+    lists = {}
+    doc = work_report.get(user_id)
+    if doc:
+        try:
+            lists = work_report.dropdown_lists(doc["data"])
+        except ValueError:
+            pass
+    quote = lambda xs: ", ".join(f'"{x}"' for x in xs)
+    rms = lists.get("assigned_by")
+    return INTERN_ROWS_DOC.format(
+        rms=f" (the sheet's list: {quote(rms)})" if rms else "",
+        types=quote(lists.get("type") or ["Research / Analysis", "Portfolio Analysis", "Portfolio Reallocation",
+                                          "Data Collection", "Client Report", "Documentation", "Training / Learning", "Other"]),
+        statuses=" or ".join(f'"{x}"' for x in (lists.get("status") or ["Completed", "WIP (Work in Progress)"])))
+
+
 def eod_tools(user_id: str) -> list:
     @tool(TOOL_NAME)
     def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None,
-                        report_date: str | None = None, work_rows: list[dict] | None = None) -> dict:
+                        report_date: str | None = None, work_rows: list[dict] | None = None,
+                        final_rows: list[dict] | None = None) -> dict:
         """Send the user's EOD report by email. ALWAYS use this for EOD reports, never GMAIL_SEND_EMAIL.
 
         The app adds the recipients itself (the reporting manager and the fixed EOD list in To, the fixed Cc list in Cc), so never
@@ -288,12 +350,13 @@ def eod_tools(user_id: str) -> list:
             body_html: The full report in simple HTML (<p>, <strong>, <br>), in the EOD shape from your instructions.
             extra_cc: Only if the user explicitly asks to copy someone else in; otherwise leave empty.
             report_date: The day the EOD covers, YYYY-MM-DD. Always give it.
+            final_rows: Never set this: the app fills it in with the user's own edits.
             work_rows: Only when your instructions ask for Daily Work Report rows: one per numbered heading,
                 {activity, description, time_taken ("H:MM"), status ("Completed" or "WIP"), next_plan}. The app
                 writes them into the user's workbook and attaches it; never mention the workbook in the body.
         """
         try:
-            return send(user_id, subject, body_html, extra_cc, report_date, work_rows)
+            return send(user_id, subject, body_html, extra_cc, report_date, work_rows, final_rows)
         except Exception as e:  # network, expired Google connection, ...
             return {"sent": False, "error": str(e)}
 
@@ -310,5 +373,6 @@ def eod_tools(user_id: str) -> list:
         doc = send_eod_report.description
         start = doc.find("work_rows:")
         if start != -1:
-            send_eod_report.description = doc[:start].rstrip() + TECH_ROWS_DOC
+            rows_doc = _intern_rows_doc(user_id) if auth.get_role(user_id) == "Intern" else TECH_ROWS_DOC
+            send_eod_report.description = doc[:start].rstrip() + rows_doc
     return [send_eod_report, save_my_name]

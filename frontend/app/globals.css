@@ -2046,6 +2046,40 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
   .dash-wtable td.num::before { content: attr(data-label) " "; font-weight: 400; color: var(--ink-3); }
 }
 
+/* EOD review: an email written as paragraphs can be edited in place */
+.preview-body.is-editable { outline: 1px dashed var(--rule-strong); outline-offset: 4px; border-radius: 4px; cursor: text; }
+.preview-body.is-editable:hover { outline-color: var(--accent); }
+.preview-body.is-editable:focus { outline: 2px solid var(--focus); }
+
+/* EOD review: the Interns' Daily Work Report rows (start, end, execution time, status) */
+.wr-edit { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
+.wr-edit th { text-align: left; font-weight: 500; color: var(--ink-3); padding: 4px 6px; border-bottom: 1px solid var(--rule); }
+.wr-edit td { padding: 4px 6px; border-bottom: 1px solid var(--rule); color: var(--ink-2); vertical-align: middle; }
+.wr-edit .wr-task { color: var(--ink); min-width: 140px; }
+.wr-edit .wr-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wr-edit input, .wr-edit select {
+  font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--rule-strong);
+  border-radius: 6px; padding: 3px 6px;
+}
+.wr-edit input:focus, .wr-edit select:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+.wr-edit tr.is-bad .wr-time { color: var(--no); }
+
+/* EOD review: the Daily Work Report as it will be attached ("View Excel") */
+.xl-preview { margin-top: 8px; }
+.xl-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xl-note { margin: 6px 0 0; font-size: 12px; color: var(--ink-3); }
+.xl-bar .xl-note { margin: 0; }
+.xl-sheet { margin-top: 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--raised); padding: 10px; }
+.xl-top { display: grid; gap: 2px; margin: 0 0 10px; font-size: 12.5px; color: var(--ink-2); }
+.xl-top div { display: flex; gap: 6px 14px; flex-wrap: wrap; }
+.xl-top span:first-child { color: var(--ink-3); }
+.xl-scroll { overflow: auto; max-height: 360px; }
+.xl-scroll table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
+.xl-scroll th { position: sticky; top: 0; background: var(--paper); color: var(--ink-2); font-weight: 600; text-align: left;
+  padding: 5px 8px; border: 1px solid var(--rule); white-space: nowrap; }
+.xl-scroll td { padding: 4px 8px; border: 1px solid var(--rule); color: var(--ink-2); vertical-align: top;
+  max-width: 320px; white-space: pre-wrap; }
+.xl-scroll tr.is-new td { background: var(--accent-wash); color: var(--ink); }
 /* ---------- Meetings tab: a day's meetings and one meeting's notes (components/MeetingView.jsx) ---------- */
 .mtg-pane { flex: 1; overflow-y: auto; min-height: 0; }
 .mtg-pane-inner { max-width: 960px; margin: 0 auto; padding: 28px 28px 24px; }

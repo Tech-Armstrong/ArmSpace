@@ -65,18 +65,46 @@ function dbPreviewAction(action) {
 const hasTable = (html) => /<table\b/i.test(html || "");
 
 /** When the user edited the EOD in the card, the assistant must start from that version for any rewrite. */
-function withEdits(feedback, editedBody) {
-  if (!editedBody) return feedback;
-  return (
-    `${feedback}
+function withEdits(feedback, editedBody, editedRows = null) {
+  let out = feedback;
+  if (editedBody) {
+    out += `
 
 I edited the report in the review card. Start from this edited version and keep all my edits ` +
-    `(times, clients, statuses, wording):
-${editedBody}`
+      `(times, clients, statuses, wording):
+${editedBody}`;
+  }
+  if (editedRows) {
+    out += `
+
+I set these start/end times and statuses for the Daily Work Report. Keep them exactly in work_rows:
+` +
+      editedRows.map((r) => `- ${r.activity}: ${r.start || "?"} to ${r.end || "?"}, ${r.status}`).join("\n");
+  }
+  return out;
+}
+
+/** An EOD written as paragraphs (no table): the text itself can be edited in place. Uncontrolled while typing;
+ * each change is handed up when the text loses focus. */
+function EditableText({ html, locked, onChange }) {
+  const ref = useRef(null);
+  const start = useMemo(() => sanitizeEmailHtml(html), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ref.current) ref.current.innerHTML = start; }, [start]);
+  return (
+    <>
+      {!locked && <p className="eod-edit-hint"><Icon name="pencil" /><span>Click anywhere in the email to change the text.</span></p>}
+      <div
+        ref={ref}
+        className={`preview-body is-html${locked ? "" : " is-editable"}`}
+        contentEditable={!locked}
+        suppressContentEditableWarning
+        onBlur={() => { const now = ref.current?.innerHTML; if (now !== undefined && now !== start) onChange(now); }}
+      />
+    </>
   );
 }
 
-function Preview({ action: raw, editedBody, onEdit, locked }) {
+function Preview({ action: raw, editedBody, onEdit, locked, editKey }) {
   const action = raw.tool === "update_records" ? dbPreviewAction(raw) : raw;
   const { verb, app } = action.tool === "EOD_UPDATE_SAVED_DATA"
     ? { verb: "Update saved data", app: "EOD database" }
@@ -108,7 +136,9 @@ function Preview({ action: raw, editedBody, onEdit, locked }) {
       )}
       {body && raw.kind === "eod" && hasTable(body)
         ? <EditableEmail html={editedBody ?? body} locked={locked} onChange={onEdit} />
-        : body && <Body body={body} isHtml={args.is_html === true} isMarkdown={raw.tool === "update_records"} />}
+        : body && raw.kind === "eod"
+          ? <EditableText key={editKey} html={body} locked={locked} onChange={onEdit} />
+          : body && <Body body={body} isHtml={args.is_html === true} isMarkdown={raw.tool === "update_records"} />}
     </div>
   );
 }
@@ -117,6 +147,135 @@ function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** '09:30', '12:00' -> '2:30'; "" if a time is missing or End isn't after Start. (The server works it out again.) */
+function executionTime(start, end) {
+  const m = (t) => { const x = /^(\d{1,2}):(\d{2})$/.exec(t || ""); return x ? Number(x[1]) * 60 + Number(x[2]) : null; };
+  const a = m(start), b = m(end);
+  if (a === null || b === null || b <= a) return "";
+  return `${Math.floor((b - a) / 60)}:${String((b - a) % 60).padStart(2, "0")}`;
+}
+
+/** The Interns' Daily Work Report: each row's Start and End time and its status can be changed before sending;
+ * the execution time follows from Start and End. */
+function ReportRowsEditor({ file, rows, locked, onChange }) {
+  const set = (i, patch) => onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const statuses = file.editable.statuses;
+  return (
+    <div className="attach-generated">
+      <div className="attach-file">
+        <Icon name="clip" />
+        <span className="attach-name">{file.name}</span>
+        <span className="attach-size">Daily Work Report · {rows.length} row{rows.length === 1 ? "" : "s"} for {file.day}</span>
+      </div>
+      <table className="wr-edit">
+        <thead>
+          <tr><th>Task</th><th>Start</th><th>End</th><th>Execution time</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => {
+            const time = executionTime(r.start, r.end);
+            const bad = !time;
+            return (
+              <tr key={i} className={bad ? "is-bad" : ""}>
+                <td className="wr-task">{r.activity}</td>
+                <td><input type="time" value={r.start || ""} disabled={locked} aria-label={`Start time for ${r.activity}`}
+                  onChange={(e) => set(i, { start: e.target.value })} /></td>
+                <td><input type="time" value={r.end || ""} disabled={locked} aria-label={`End time for ${r.activity}`}
+                  onChange={(e) => set(i, { end: e.target.value })} /></td>
+                <td className="wr-time">{time || (r.start && r.end ? "End is before start" : "–")}</td>
+                <td>
+                  <select value={r.status} disabled={locked} aria-label={`Status of ${r.activity}`}
+                    onChange={(e) => set(i, { status: e.target.value })}>
+                    {[...new Set([...statuses, r.status].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** "View Excel" / "Download": the Daily Work Report exactly as it will be attached, with the card's edits. */
+function ExcelPreview({ request }) {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState({ loading: false, grid: null, error: "" });
+  const [saving, setSaving] = useState(false);
+  const key = JSON.stringify(request);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true;
+    setState((s) => ({ ...s, loading: true, error: "" }));
+    const t = setTimeout(async () => { // edits made while it's open: fetch again once typing stops
+      try {
+        const grid = await api.eodWorkReport(await request.resolve());
+        if (live) setState({ loading: false, grid, error: "" });
+      } catch (e) {
+        if (live) setState((s) => ({ ...s, loading: false, error: e.message }));
+      }
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [open, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function download() {
+    setSaving(true);
+    try {
+      const { blob, name } = await api.eodWorkReportFile(await request.resolve());
+      const url = URL.createObjectURL(blob);
+      const a = Object.assign(document.createElement("a"), { href: url, download: name });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setState((s) => ({ ...s, error: e.message }));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const g = state.grid;
+  return (
+    <div className="xl-preview">
+      <div className="xl-bar">
+        <button type="button" className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <Icon name="note" />
+          <span>{open ? "Hide Excel" : "View Excel"}</span>
+        </button>
+        <button type="button" className="btn btn-quiet" disabled={saving} onClick={download}>
+          <Icon name="clip" />
+          <span>{saving ? "Preparing…" : "Download"}</span>
+        </button>
+        {open && state.loading && <span className="xl-note">Updating…</span>}
+      </div>
+      {state.error && <p className="attach-error" role="alert">{state.error}</p>}
+      {open && g && (
+        <div className="xl-sheet" aria-label={`Daily Work Report, sheet ${g.sheet}`}>
+          {g.top.length > 0 && (
+            <dl className="xl-top">
+              {g.top.map((cells, i) => <div key={i}>{cells.map((c, k) => <span key={k}>{c}</span>)}</div>)}
+            </dl>
+          )}
+          <div className="xl-scroll">
+            <table>
+              <thead><tr>{g.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+              <tbody>
+                {g.rows.map((r, i) => (
+                  <tr key={i} className={r.new ? "is-new" : ""}>{r.cells.map((c, k) => <td key={k}>{c}</td>)}</tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="xl-note">Highlighted: the rows this EOD adds for {g.day}. Earlier days are already in your workbook.</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** The Daily Work Report the app fills in and attaches by itself (Tech & Automation): shown like an attached file,
@@ -213,7 +372,7 @@ function Attachments({ locked, onChange }) {
   );
 }
 
-function Item({ approval, decision, onDecide }) {
+function Item({ approval, decision, onDecide, getSession }) {
   const [declining, setDeclining] = useState(false);
   const [adding, setAdding] = useState(false);
   const isEod = approval.actions?.some((a) => a.kind === "eod");
@@ -222,6 +381,11 @@ function Item({ approval, decision, onDecide }) {
   const [reason, setReason] = useState("");
   const reasonRef = useRef(null);
   const [edited, setEdited] = useState(null); // EOD body after the user's cell edits (null = untouched)
+  const [editKey, setEditKey] = useState(0); // bumped by "Undo all edits" so the editable text starts over
+  const editable = generated?.editable; // Interns: start / end time and status per row
+  const [rows, setRows] = useState(null); // those rows after the user's changes (null = untouched)
+  const shownRows = rows || editable?.rows || [];
+  const badRows = Boolean(editable) && shownRows.some((r) => !executionTime(r.start, r.end));
   const editSeq = useRef(0);
 
   async function edit(html) {
@@ -241,18 +405,32 @@ function Item({ approval, decision, onDecide }) {
     <div className="confirm-item">
       {approval.actions?.length
         ? approval.actions.map((a, i) => (
-          <Preview key={i} action={a} editedBody={edited} onEdit={edit} locked={Boolean(decision)} />
+          <Preview key={i} action={a} editedBody={edited} onEdit={edit} locked={Boolean(decision)} editKey={editKey} />
         ))
         : <pre className="preview-raw">{approval.description || approval.tool}</pre>}
 
-      {isEod && edited && !decision && (
+      {isEod && generated && (editable
+        ? <ReportRowsEditor file={generated} rows={shownRows} locked={Boolean(decision)} onChange={setRows} />
+        : <GeneratedReport file={generated} />)}
+      {isEod && generated && !decision && getSession && (
+        <ExcelPreview request={{
+          id: `${approval.interrupt_id}:${approval.index}`, edited, rows: badRows ? null : rows,
+          resolve: async () => ({ session_id: await getSession(), interrupt_id: approval.interrupt_id, index: approval.index,
+            edited_body: edited, edited_rows: badRows ? null : rows }),
+        }} />
+      )}
+      {isEod && (edited || rows) && !decision && (
         <p className="eod-edited-note">
           <Icon name="pencil" />
           <span>Your edits will be sent.</span>
-          <button type="button" className="link" onClick={() => setEdited(null)}>Undo all edits</button>
+          <button type="button" className="link" onClick={() => { setEdited(null); setRows(null); setEditKey((k) => k + 1); }}>
+            Undo all edits
+          </button>
         </p>
       )}
-      {isEod && generated && <GeneratedReport file={generated} />}
+      {isEod && badRows && !decision && (
+        <p className="attach-error" role="alert">Every task needs a start and an end time, with the end after the start.</p>
+      )}
       {isEod && <Attachments locked={Boolean(decision)} onChange={(list) => setFileCount(list.length)} />}
 
       {decision ? (
@@ -272,7 +450,7 @@ function Item({ approval, decision, onDecide }) {
           startOpen
           submitLabel="Update EOD"
           onCancel={() => setAdding(false)}
-          onSubmit={(points) => onDecide(false, withEdits(buildEodFeedback(points), edited), points.length)}
+          onSubmit={(points) => onDecide(false, withEdits(buildEodFeedback(points), edited, rows), points.length)}
         />
       ) : declining ? (
         <div className="confirm-why">
@@ -284,13 +462,13 @@ function Item({ approval, decision, onDecide }) {
             placeholder="What should change? (optional) e.g. “make it shorter” or “cc Divyanshu”"
           />
           <div className="confirm-bar">
-            <button type="button" className="btn btn-danger" onClick={() => onDecide(false, edited ? withEdits(reason.trim() || "Please revise the report.", edited) : reason.trim())}>Decline</button>
+            <button type="button" className="btn btn-danger" onClick={() => onDecide(false, edited || rows ? withEdits(reason.trim() || "Please revise the report.", edited, rows) : reason.trim())}>Decline</button>
             <button type="button" className="btn btn-quiet" onClick={() => setDeclining(false)}>Back</button>
           </div>
         </div>
       ) : (
         <div className="confirm-bar">
-          <button type="button" className="btn btn-primary" onClick={() => onDecide(true, "", 0, edited)}>
+          <button type="button" className="btn btn-primary" disabled={badRows} onClick={() => onDecide(true, "", 0, edited, rows)}>
             <Icon name="check" />
             <span>{isEod ? "Approve & send" : "Approve"}</span>
           </button>
@@ -308,7 +486,7 @@ function Item({ approval, decision, onDecide }) {
 }
 
 /** "Needs your OK" block. Calls onSubmit once every action has a decision. */
-export default function Confirm({ approvals, onSubmit }) {
+export default function Confirm({ approvals, onSubmit, getSession }) {
   const [decisions, setDecisions] = useState({});
   const submitted = useRef(false);
 
@@ -335,10 +513,12 @@ export default function Confirm({ approvals, onSubmit }) {
           key={`${a.interrupt_id}:${a.index}`}
           approval={a}
           decision={decisions[i]}
-          onDecide={(approve, feedback, points = 0, editedBody = null) =>
+          getSession={getSession}
+          onDecide={(approve, feedback, points = 0, editedBody = null, editedRows = null) =>
             setDecisions((d) => ({
               ...d,
-              [i]: { interrupt_id: a.interrupt_id, index: a.index, approve, feedback, points, edited_body: editedBody },
+              [i]: { interrupt_id: a.interrupt_id, index: a.index, approve, feedback, points, edited_body: editedBody,
+                     edited_rows: editedRows },
             }))
           }
         />

@@ -39,18 +39,46 @@ import db
 
 SHEET_HINT = "daily work report"
 TEMPLATE = os.getenv("WORK_REPORT_TEMPLATE", "E:/MyDownloads/Daily_Work_Report_24_26_Nov_2026_Updated.xlsx")
+# Interns have their own company sheet (EOD Report: Client Name, RM Who Assigned the Task, Activity Type, Start and
+# End Time, ...), kept in the repo so the server always has it.
+INTERN_TEMPLATE = os.getenv("INTERN_WORK_REPORT_TEMPLATE",
+                            os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "Intern_EOD_Report.xlsx"))
+ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE}
+ROLES = tuple(ROLE_TEMPLATES)  # whose EODs always carry their workbook
 TEMPLATE_FILENAME = "Daily_Work_Report.xlsx"
 MAX_BYTES = 1_500_000  # stored base64 in one database row
 MAX_ROWS = 25  # per EOD
-COLUMNS = {  # key -> words that identify its header cell (lower case)
+# key -> words that identify its header cell (lower case, whole words), most specific first. Keys pick in this
+# order and a column serves one key, so "Activity Type" is taken before "Task / Activity" looks for "activity".
+COLUMNS = {
+    "sr": ("sr.", "sr", "sr. no", "sr no", "s. no", "s.no", "sl no", "sl. no", "#"),  # the whole header only
     "date": ("date",),
-    "activity": ("activity list", "activity", "task"),
+    "client": ("client name", "client"),
+    "assigned_by": ("who assigned", "assigned by", "assigned"),
+    "type": ("activity type", "category"),
+    "activity": ("activity list", "task / activity", "task", "activity"),
     "description": ("description",),
+    "start": ("start time", "start"),
+    "end": ("end time", "end"),
     "time": ("time taken", "execution time", "time"),
     "status": ("status",),
-    "next": ("next plan", "next"),
+    "next": ("next plan", "next", "follow-up", "follow up"),
+}
+EXACT = {"sr"}
+CONTENT = ("date", "client", "activity", "description")  # a row counts as filled when one of these has a value
+LIST_HEADERS = {  # the dropdowns' lists on a Lists sheet, by its column headers
+    "type": ("activity type", "category"),
+    "assigned_by": ("rm name", "rm", "assigned"),
+    "status": ("status",),
 }
 DEFAULT_STATUSES = ["Completed", "WIP(Work in Progress)"]
+
+
+def template_path(user_id: str) -> str:
+    """The company template for this user's role (Tech & Automation's, or the Interns' EOD Report)."""
+    import auth
+
+    return ROLE_TEMPLATES.get(auth.get_role(user_id) or "", TEMPLATE)
 
 
 # ---------- reading the layout ----------
@@ -74,9 +102,10 @@ def _layout(ws) -> tuple[int, dict]:
         if not any(t == "date" for t in texts.values()):
             continue
         cols = {}
-        for key, words in COLUMNS.items():  # first matching header wins; a column serves one key
-            for c, t in texts.items():
-                if t and c not in cols.values() and any(w in t for w in words):
+        for key, words in COLUMNS.items():  # the most specific word first; a column serves one key
+            for w in words:
+                c = next((c for c, t in texts.items() if t and c not in cols.values() and _header_has(t, w, key)), None)
+                if c:
                     cols[key] = c
                     break
         if {"date", "activity", "description"} <= cols.keys():
@@ -84,12 +113,70 @@ def _layout(ws) -> tuple[int, dict]:
     raise ValueError("Couldn't find the work report table (a header row with Date, Activity and Description).")
 
 
+def _header_has(text: str, word: str, key: str) -> bool:
+    if key in EXACT:
+        return text == word
+    return re.search(r"(?<![a-z])" + re.escape(word) + r"(?![a-z])", text) is not None
+
+
 def _last_row(ws, header: int, cols: dict) -> int:
+    """The last row with work in it (row numbers and formulas waiting in empty rows don't count)."""
+    content = [cols[k] for k in CONTENT if k in cols]
     last = header
     for r in range(header + 1, ws.max_row + 1):
-        if any(ws.cell(r, c).value not in (None, "") for c in cols.values()):
+        if any(ws.cell(r, c).value not in (None, "") for c in content):
             last = r
     return last
+
+
+def _value_cell(ws, r: int, c: int):
+    """The cell where a header label's value goes: right of the label, past the label's merged cells."""
+    def merged_end(col):  # the last column of the merged range starting at (r, col), or None
+        return next((g.max_col for g in ws.merged_cells.ranges
+                     if g.min_row <= r <= g.max_row and g.min_col == col), None)
+
+    c = merged_end(c) or c
+    nxt = ws.cell(r, c + 1)
+    # an unmerged blank cell between the label and a merged value box ("Working Hours" in A7, its value in C7:D7)
+    if nxt.value in (None, "") and not merged_end(c + 1) and (merged_end(c + 2) or ws.cell(r, c + 2).value not in (None, "")):
+        return ws.cell(r, c + 2)
+    return nxt
+
+
+def _label(ws, header: int, *words: str):
+    """The value cell of the first header-block label containing one of `words` (e.g. "name"), or None."""
+    for r in range(1, header):
+        for c in range(1, 6):
+            text = str(ws.cell(r, c).value or "").lower()
+            if text and any(w in text for w in words):
+                return _value_cell(ws, r, c)
+    return None
+
+
+def _lists(wb, ws) -> dict:
+    """{key: (choices, "'Lists'!$B$2:$B$9")} from a list sheet (headers in its first row), for the dropdowns."""
+    from openpyxl.utils import get_column_letter
+
+    found = {}
+    for other in wb.worksheets:
+        if other is ws:
+            continue
+        for c in range(1, min(other.max_column, 30) + 1):
+            head = str(other.cell(1, c).value or "").strip().lower()
+            key = next((k for k, words in LIST_HEADERS.items() if k not in found
+                        and any(_header_has(head, w, k) for w in words)), None) if head else None
+            if not key:
+                continue
+            last, values = 1, []
+            for r in range(2, other.max_row + 1):
+                v = other.cell(r, c).value
+                if v not in (None, ""):
+                    values.append(str(v).strip())
+                    last = r
+            if values:
+                letter = get_column_letter(c)
+                found[key] = (values, f"'{other.title}'!${letter}$2:${letter}${last}")
+    return found
 
 
 def _as_date(v) -> date | None:
@@ -98,9 +185,11 @@ def _as_date(v) -> date | None:
     return v if isinstance(v, date) else None
 
 
-def _status_list(ws, col: int, header: int) -> tuple[list[str], object | None]:
-    """The Activity Status dropdown's choices and its DataValidation (if the sheet has one)."""
-    from openpyxl.utils import range_boundaries
+def _dropdown(wb, ws, key: str, col: int) -> tuple[list[str], object | None]:
+    """A column's dropdown: its choices and its DataValidation. A dropdown Excel kept as an extension (dropped when
+    the file is opened here) is made again from the list sheet. ([], None) when the column has no list."""
+    from openpyxl.utils import get_column_letter, range_boundaries
+    from openpyxl.worksheet.datavalidation import DataValidation
 
     for dv in ws.data_validations.dataValidation:
         if dv.type != "list" or not any(rng.min_col <= col <= rng.max_col for rng in dv.sqref.ranges):
@@ -108,25 +197,60 @@ def _status_list(ws, col: int, header: int) -> tuple[list[str], object | None]:
         f = (dv.formula1 or "").strip()
         if f.startswith('"'):
             return [x.strip() for x in f.strip('"').split(",") if x.strip()], dv
+        sheet_name, _, ref = f.replace("$", "").rpartition("!")
+        sheet_name = sheet_name.strip("'")
+        src = wb[sheet_name] if sheet_name in wb.sheetnames else ws
         try:
-            c1, r1, c2, r2 = range_boundaries(f.replace("$", "").split("!")[-1])
-            values = [ws.cell(r, c).value for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
-            values = [str(v).strip() for v in values if v not in (None, "")]
-            if values:
-                return values, dv
+            c1, r1, c2, r2 = range_boundaries(ref)
         except ValueError:
             continue
-    return DEFAULT_STATUSES, None
+        values = [src.cell(r, c).value for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
+        values = [str(v).strip() for v in values if v not in (None, "")]
+        if values:
+            return values, dv
+    listed = _lists(wb, ws).get(key)
+    if not listed:
+        return [], None
+    header, _ = _layout(ws)
+    letter = get_column_letter(col)
+    dv = DataValidation(type="list", formula1=listed[1], allow_blank=True, showErrorMessage=True,
+                        errorTitle="Select from list", error="Please pick a value from the dropdown.")
+    dv.add(f"{letter}{header + 1}:{letter}{max(ws.max_row, header + 100)}")
+    ws.add_data_validation(dv)
+    return listed[0], dv
 
 
 def _status(value: str, choices: list[str]) -> str:
+    choices = choices or DEFAULT_STATUSES
     v = (value or "").strip().lower()
     done = next((c for c in choices if c.lower().startswith("complet")), choices[0])
     wip = next((c for c in choices if "wip" in c.lower() or "progress" in c.lower()), choices[-1])
     exact = next((c for c in choices if c.lower() == v), None)
     if exact:
         return exact
+    other = next((c for c in choices if v and len(v) > 3 and c.lower().startswith(v[:4])), None)  # "Pending", "On Hold"
+    if other and not v.startswith(("complet", "wip", "in progress")):
+        return other
     return done if v.startswith("complet") or v == "done" else wip
+
+
+def _choice(value: str, choices: list[str], fallback: str | None = None) -> str:
+    """The dropdown entry `value` means ("research" -> "Research / Analysis", "rahul s" -> "Rahul"); else `fallback`
+    (e.g. "Other") when the list has it; else the value as given."""
+    v = re.sub(r"\s+", " ", (value or "").strip())
+    low = v.lower()
+    if not v or not choices:
+        return v
+    exact = next((c for c in choices if c.lower() == low), None)
+    if exact:
+        return exact
+    words = lambda s: set(re.findall(r"[a-z]+", s.lower()))
+    best = max(choices, key=lambda c: len(words(c) & words(v)))
+    if words(best) & words(v):
+        return best
+    if fallback and any(c.lower() == fallback.lower() for c in choices):
+        return next(c for c in choices if c.lower() == fallback.lower())
+    return v
 
 
 def _duration(value) -> time | None:
@@ -135,6 +259,14 @@ def _duration(value) -> time | None:
         return None
     h, mins = int(m.group(1)), int(m.group(2))
     return time(h, mins) if h < 24 and mins < 60 and (h or mins) else None
+
+
+def _clock(value) -> time | None:
+    """'10:00', '9.30', '17:05' -> time; anything else -> None."""
+    m = re.fullmatch(r"\s*(\d{1,2})[:.](\d{2})\s*", str(value or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return time(int(m.group(1)), int(m.group(2)))
 
 
 def describe(data: bytes) -> dict:
@@ -149,19 +281,54 @@ def describe(data: bytes) -> dict:
     header, cols = _layout(ws)
     last = _last_row(ws, header, cols)
     dates = [d for r in range(header + 1, last + 1) if (d := _as_date(ws.cell(r, cols["date"]).value))]
-    name = None
-    for r in range(1, header):
-        for c in range(1, 6):
-            if "name" in str(ws.cell(r, c).value or "").lower() and ws.cell(r, c + 1).value:
-                name = str(ws.cell(r, c + 1).value).strip()
-    return {"sheet": ws.title, "rows": last - header, "last_date": max(dates).isoformat() if dates else None,
-            "employee": name, "columns": sorted(cols)}
+    cell = _label(ws, header, "name")
+    name = str(cell.value).strip() if cell is not None and cell.value else None
+    return {"sheet": ws.title, "rows": sum(1 for r in range(header + 1, last + 1)
+                                           if any(ws.cell(r, cols[k]).value not in (None, "") for k in CONTENT if k in cols)),
+            "last_date": max(dates).isoformat() if dates else None, "employee": name, "columns": sorted(cols)}
+
+
+def working_hours(data: bytes) -> tuple[int, int] | None:
+    """(start minute, length in minutes) from the sheet's "Working Hours" (e.g. "10:00 am to 06:00 pm"), or None."""
+    from openpyxl import load_workbook
+
+    try:
+        wb = load_workbook(BytesIO(data))
+        ws = _sheet(wb)
+        header, _ = _layout(ws)
+    except Exception:  # noqa: BLE001
+        return None
+    cell = _label(ws, header, "working hours", "work hours", "timing")
+    times = re.findall(r"(\d{1,2})(?:[:.](\d{2}))?\s*([ap]\.?m\.?)?", str(cell.value or "") if cell is not None else "")
+    mins = []
+    for h, m, ampm in times[:2]:
+        h, m = int(h), int(m or 0)
+        if ampm.startswith("p") and h < 12:
+            h += 12
+        if ampm.startswith("a") and h == 12:
+            h = 0
+        mins.append(h * 60 + m)
+    if len(mins) == 2 and mins[1] > mins[0]:
+        return mins[0], mins[1] - mins[0]
+    return None
+
+
+def dropdown_lists(data: bytes) -> dict:
+    """{"type"|"assigned_by"|"status": [choices]} of the workbook's dropdown columns (for the assistant)."""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(BytesIO(data))
+    ws = _sheet(wb)
+    _, cols = _layout(ws)
+    return {k: values for k in ("type", "assigned_by", "status") if k in cols
+            and (values := _dropdown(wb, ws, k, cols[k])[0])}
 
 
 # ---------- filling in a day ----------
 def fill(data: bytes, day: date, rows: list[dict]) -> tuple[bytes, int]:
     """The workbook with `rows` as the work of `day` (replacing rows already there for that day at the end)."""
     from openpyxl import load_workbook
+    from openpyxl.formula.translate import Translator
 
     wb = load_workbook(BytesIO(data))
     ws = _sheet(wb)
@@ -174,8 +341,17 @@ def fill(data: bytes, day: date, rows: list[dict]) -> tuple[bytes, int]:
     old_end = last
     # formatting comes from the row above; for an empty table, from the first (blank but formatted) table row
     template = start - 1 if start - 1 > header else header + 1
-    choices, dv = _status_list(ws, cols["status"], header) if "status" in cols else (DEFAULT_STATUSES, None)
+    dropdowns = {k: _dropdown(wb, ws, k, cols[k]) for k in ("status", "type", "assigned_by") if k in cols}
+    statuses = dropdowns.get("status", (DEFAULT_STATUSES, None))[0] or DEFAULT_STATUSES
     span = range(1, max(cols.values()) + 1)
+    clock_times = "start" in cols and "end" in cols  # Start / End Time columns: Time Taken is worked out from them
+    time_formula = None
+    if clock_times and "time" in cols:
+        for r in (template, header + 1):
+            v = ws.cell(r, cols["time"]).value
+            if isinstance(v, str) and v.startswith("="):
+                time_formula = (v, ws.cell(r, cols["time"]).coordinate)
+                break
 
     for i, row in enumerate(rows):
         r = start + i
@@ -188,32 +364,50 @@ def fill(data: bytes, day: date, rows: list[dict]) -> tuple[bytes, int]:
                 ws.row_dimensions[r].height = ws.row_dimensions[template].height
         values = {
             "date": datetime(day.year, day.month, day.day),
+            "client": row.get("client") or "Internal",
+            "assigned_by": _choice(row.get("assigned_by") or "", dropdowns.get("assigned_by", ([], None))[0]) or "-",
+            "type": _choice(row.get("activity_type") or "", dropdowns.get("type", ([], None))[0], "Other") or "Other",
             "activity": row.get("activity"),
             "description": row.get("description"),
+            "start": _clock(row.get("start")),
+            "end": _clock(row.get("end")),
             "time": _duration(row.get("time_taken")),
-            "status": _status(row.get("status") or "", choices),
+            "status": _status(row.get("status") or "", statuses),
             "next": row.get("next_plan") or "-",
         }
+        if time_formula:
+            target = ws.cell(r, cols["time"]).coordinate
+            values["time"] = Translator(time_formula[0], origin=time_formula[1]).translate_formula(target)
+        if "sr" in cols and ws.cell(r, cols["sr"]).value in (None, ""):
+            values["sr"] = r - header
         for key, value in values.items():
             if key in cols:
                 ws.cell(r, cols[key]).value = value
         if not template or not ws.cell(r, cols["date"]).number_format.startswith(("d", "m", "y")):
             ws.cell(r, cols["date"]).number_format = "dd-mmm-yyyy"
-        if "time" in cols:
-            ws.cell(r, cols["time"]).number_format = "h:mm"
+        for key in ("time", "start", "end"):
+            if key in cols:
+                fmt = ws.cell(r, cols[key]).number_format or ""
+                if not re.search(r"h", fmt, re.I):
+                    ws.cell(r, cols[key]).number_format = "h:mm" if key == "time" else "hh:mm"
         for c in cols.values():  # long text must wrap inside its cell, like the recent rows of the sheet
             cell = ws.cell(r, c)
             if not cell.alignment.wrap_text or cell.alignment.vertical != "top":
                 cell.alignment = cell.alignment.copy(wrap_text=True, vertical="top")
     end = start + len(rows) - 1
     for r in range(end + 1, old_end + 1):  # this day had more rows before: clear the leftovers
-        for c in cols.values():
+        for key, c in cols.items():
+            if key == "sr" or (key == "time" and time_formula):
+                continue  # row numbers and the Time Taken formula stay, like the sheet's other empty rows
             ws.cell(r, c).value = None
-    if dv is not None and "status" in cols and rows:
+    if rows:  # the new rows get the column's dropdown too
         from openpyxl.utils import get_column_letter
 
-        letter = get_column_letter(cols["status"])
-        dv.add(f"{letter}{start}:{letter}{end}")
+        for key, (_, dv) in dropdowns.items():
+            letter = get_column_letter(cols[key])
+            if dv is not None and not any(rng.min_row <= start and end <= rng.max_row and rng.min_col <= cols[key] <= rng.max_col
+                                          for rng in dv.sqref.ranges):
+                dv.add(f"{letter}{start}:{letter}{end}")
     out = BytesIO()
     wb.save(out)
     return out.getvalue(), len(rows)
@@ -277,8 +471,71 @@ def clean_rows(rows) -> list[dict]:
                         "time_taken": str(r.get("time_taken") or "").strip()[:10],
                         "weight": _weight(r.get("weight")),
                         "status": str(r.get("status") or "").strip()[:60],
-                        "next_plan": str(r.get("next_plan") or "").strip()[:1000]})
+                        "next_plan": str(r.get("next_plan") or "").strip()[:1000],
+                        # the Interns' sheet also has these columns
+                        "client": str(r.get("client") or "").strip()[:200],
+                        "assigned_by": str(r.get("assigned_by") or "").strip()[:100],
+                        "activity_type": str(r.get("activity_type") or "").strip()[:100],
+                        "start": _hhmm(r.get("start")), "end": _hhmm(r.get("end"))})
     return out[:MAX_ROWS]
+
+
+def status_choices(listed: list[str] | None) -> list[str]:
+    """The card's status dropdown: the sheet's own words for Completed and WIP."""
+    listed = listed or DEFAULT_STATUSES
+    out = []
+    for word in ("Completed", "WIP"):
+        if (c := _status(word, listed)) not in out:
+            out.append(c)
+    return out
+
+
+def sheet_status(value: str, listed: list[str] | None) -> str:
+    return _status(value, listed or DEFAULT_STATUSES)
+
+
+def execution_time(start: str, end: str) -> str:
+    """'10:00', '12:30' -> '2:30'; '' when either is missing or End isn't after Start."""
+    a, b = _clock(start), _clock(end)
+    if not a or not b:
+        return ""
+    m = (b.hour * 60 + b.minute) - (a.hour * 60 + a.minute)
+    return f"{m // 60}:{m % 60:02d}" if m > 0 else ""
+
+
+def user_rows(rows) -> list[dict]:
+    """Rows the user edited in the approval card: kept as given, Time Taken worked out from Start and End."""
+    out = clean_rows(rows)
+    for r in out:
+        r["time_taken"] = execution_time(r["start"], r["end"]) or r["time_taken"]
+    return out
+
+
+def _hhmm(value) -> str:
+    t = _clock(value)
+    return f"{t.hour:02d}:{t.minute:02d}" if t else ""
+
+
+def schedule(rows: list[dict], day_start: int, total: int) -> list[dict]:
+    """Start and End times for a sheet with those columns. When the user gave both for every task, they are kept and
+    Time Taken follows from them; otherwise the working day (from the sheet's Working Hours) is split by weight, as
+    for Time Taken, and the tasks are laid end to end from the start of the day."""
+    if not rows:
+        return rows
+    if all(r.get("start") and r.get("end") and _clock(r["end"]) > _clock(r["start"]) for r in rows):
+        for r in rows:
+            a, b = _clock(r["start"]), _clock(r["end"])
+            m = (b.hour * 60 + b.minute) - (a.hour * 60 + a.minute)
+            r["time_taken"] = f"{m // 60}:{m % 60:02d}"
+        return rows
+    allocate_times(rows, total)
+    at = day_start
+    for r in rows:
+        m = _minutes(r["time_taken"]) or ROUND_TO
+        r["start"] = f"{at // 60:02d}:{at % 60:02d}"
+        at = min(at + m, 23 * 60 + 59)
+        r["end"] = f"{at // 60:02d}:{at % 60:02d}"
+    return rows
 
 
 _HEADING = re.compile(r"^\s*(\d{1,2})[.)]\s+(.+?)\s*$")
@@ -347,7 +604,54 @@ def rows_for_report(body_html: str, model_rows) -> list[dict]:
             r["weight"] = match["weight"] or r.get("weight")
             r["status"] = match["status"] or r["status"]
             r["next_plan"] = match["next_plan"] if match["next_plan"] not in ("", "-") else r["next_plan"]
+            for k in ("client", "assigned_by", "activity_type", "start", "end"):
+                r[k] = match[k] or r.get(k, "")
     return rows
+
+
+def preview_grid(data: bytes, day: date, rows: list[dict], max_rows: int = 300) -> dict:
+    """The filled workbook as plain text for a preview: {sheet, top: [[cell texts]] (the block above the table),
+    headers, rows: [{cells, new}]} (new = a row written for `day`). Time Taken comes from the rows' own times, since
+    a formula has no value until Excel opens the file; other formulas show empty."""
+    from datetime import datetime as dt, time as tm
+
+    from openpyxl import load_workbook
+
+    wb = load_workbook(BytesIO(data))
+    ws = _sheet(wb)
+    header, cols = _layout(ws)
+    last = _last_row(ws, header, cols)
+    width = max(cols.values())
+
+    def text(v) -> str:
+        if v is None:
+            return ""
+        if isinstance(v, dt):
+            return v.strftime("%d %b %Y") if (v.hour, v.minute) == (0, 0) else v.strftime("%d %b %Y %H:%M")
+        if isinstance(v, date):
+            return v.strftime("%d %b %Y")
+        if isinstance(v, tm):
+            return v.strftime("%H:%M")
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        s = str(v)
+        return "" if s.startswith("=") else s
+
+    top = []
+    for r in range(1, header):
+        cells = [text(ws.cell(r, c).value) for c in range(1, width + 1)]
+        if any(cells):
+            top.append([c for c in cells if c])
+    first_new = last - len(rows) + 1
+    out = []
+    for r in range(max(header + 1, last - max_rows + 1), last + 1):
+        cells = [text(ws.cell(r, c).value) for c in range(1, width + 1)]
+        new = r >= first_new
+        if new and "time" in cols:
+            cells[cols["time"] - 1] = rows[r - first_new].get("time_taken") or cells[cols["time"] - 1]
+        out.append({"cells": cells, "new": new})
+    return {"sheet": ws.title, "top": top, "day": f"{day:%d %b %Y}",
+            "headers": [text(ws.cell(header, c).value) for c in range(1, width + 1)], "rows": out}
 
 
 def attachment_name(day: date) -> str:
@@ -355,12 +659,12 @@ def attachment_name(day: date) -> str:
 
 
 # ---------- the template ----------
-def _template_bytes() -> bytes:
+def _template_bytes(user_id: str) -> bytes:
     from pathlib import Path
 
-    path = Path(TEMPLATE)
+    path = Path(template_path(user_id))
     if not path.is_file():
-        raise ValueError(f"The Daily Work Report template isn't at {TEMPLATE} (set WORK_REPORT_TEMPLATE in .env).")
+        raise ValueError(f"The Daily Work Report template isn't at {path}.")
     return path.read_bytes()
 
 
@@ -378,22 +682,28 @@ def _same_person(user_id: str, employee: str | None) -> bool:
 
 
 def _fresh_copy(user_id: str, data: bytes) -> bytes:
-    """The template for someone else: their name in Emp Name, no rows, only the Daily Work Report sheet."""
+    """The template for someone else: their name (and manager) in the header, no rows. Other sheets go, except the
+    lists the dropdowns read from."""
     import auth
     from openpyxl import load_workbook
 
     wb = load_workbook(BytesIO(data))
     ws = _sheet(wb)
     header, cols = _layout(ws)
-    for other in [w for w in wb.worksheets if w is not ws]:
+    for other in [w for w in wb.worksheets if w is not ws and "list" not in w.title.lower()]:
         wb.remove(other)
-    for r in range(1, header):  # the Emp Name cell
-        for c in range(1, 6):
-            if "name" in str(ws.cell(r, c).value or "").lower():
-                ws.cell(r, c + 1).value = auth.get_display_name(user_id) or user_id
+    cell = _label(ws, header, "name")
+    if cell is not None:
+        cell.value = auth.get_display_name(user_id) or user_id
+    manager = auth.get_manager(user_id).get("manager_email")
+    cell = _label(ws, header, "reporting to", "reports to", "manager")
+    if cell is not None and manager and not cell.value:
+        cell.value = auth.get_display_name(manager) or manager
     for r in range(header + 1, _last_row(ws, header, cols) + 1):  # keep the formatting, drop the values
-        for c in cols.values():
-            ws.cell(r, c).value = None
+        for key, c in cols.items():
+            v = ws.cell(r, c).value
+            if key != "sr" and not (isinstance(v, str) and v.startswith("=")):
+                ws.cell(r, c).value = None
     out = BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -410,7 +720,7 @@ def get(user_id: str) -> dict | None:
         return {"filename": row.filename, "data": base64.b64decode(row.data), "updated_at": row.updated_at,
                 "started": False}
     try:
-        data = _template_bytes()
+        data = _template_bytes(user_id)
         if not _same_person(user_id, describe(data).get("employee")):
             data = _fresh_copy(user_id, data)
     except ValueError:
@@ -444,7 +754,7 @@ def reset(user_id: str) -> None:
 def status(user_id: str) -> dict:
     doc = get(user_id)
     if not doc:
-        return {"loaded": False, "error": f"The Daily Work Report template isn't at {TEMPLATE}."}
+        return {"loaded": False, "error": f"The Daily Work Report template isn't at {template_path(user_id)}."}
     try:
         info = describe(doc["data"])
     except ValueError as e:

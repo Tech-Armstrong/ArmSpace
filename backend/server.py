@@ -207,6 +207,7 @@ class Decision(BaseModel):
     approve: bool
     feedback: str = ""
     edited_body: str | None = None  # EOD only: the email body as the user edited it in the approval card
+    edited_rows: list[dict] | None = None  # EOD only: the Daily Work Report rows as the user edited them (Interns)
 
 
 class EodBodyIn(BaseModel):
@@ -848,6 +849,41 @@ async def work_report_download(request: Request):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(doc['filename'])}"})
 
 
+class WorkReportPreviewIn(BaseModel):
+    session_id: str
+    interrupt_id: str
+    index: int
+    edited_body: str | None = None
+    edited_rows: list[dict] | None = None
+    download: bool = False
+
+
+@app.post("/api/eod/work-report/preview")
+async def eod_work_report_preview(body: WorkReportPreviewIn, request: Request):
+    """The Daily Work Report as it would be attached to the EOD waiting for approval (with the card's edits):
+    a table to look at, or (download) the .xlsx file itself. Nothing is saved."""
+    from fastapi.responses import Response
+
+    s = get_session(body.session_id, request)
+    action = (s.get("pending_actions") or {}).get((body.interrupt_id, body.index)) or {}
+    if action.get("name") != eod.TOOL_NAME:
+        raise HTTPException(404, "This EOD is no longer waiting for approval.")
+    args = {**action["args"]}
+    if body.edited_body:
+        args["body_html"] = body.edited_body
+    if body.edited_rows:
+        args["final_rows"] = body.edited_rows
+    filled = await run_in_threadpool(eod.filled_work_report, s["user_id"], args)
+    if not filled:
+        raise HTTPException(404, "This EOD has no Daily Work Report to attach.")
+    day, rows, data = filled
+    if body.download:
+        name = work_report.attachment_name(day)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+    return await run_in_threadpool(work_report.preview_grid, data, day, rows)
+
+
 @app.get("/api/meetings/upcoming")
 async def upcoming_meetings(request: Request, refresh: bool = False):
     """The signed-in user's meetings in the next two weeks, from Gmail calendar invites and Granola (merged)."""
@@ -1146,10 +1182,14 @@ async def approve(body: ApproveIn, request: Request):
         if d.interrupt_id not in resume:
             raise HTTPException(400, "Unknown approval request.")
         action = (s.get("pending_actions") or {}).get((d.interrupt_id, d.index)) or {}
-        if d.approve and d.edited_body and action.get("name") == eod.TOOL_NAME:
-            # send exactly what the user edited in the card (the summary line is recounted again on send)
-            decision = {"type": "edit", "edited_action": {
-                "name": eod.TOOL_NAME, "args": {**action["args"], "body_html": d.edited_body}}}
+        if d.approve and (d.edited_body or d.edited_rows) and action.get("name") == eod.TOOL_NAME:
+            # send exactly what the user edited in the card (the summary line and the times are worked out again)
+            args = {**action["args"]}
+            if d.edited_body:
+                args["body_html"] = d.edited_body
+            if d.edited_rows:
+                args["final_rows"] = d.edited_rows
+            decision = {"type": "edit", "edited_action": {"name": eod.TOOL_NAME, "args": args}}
         elif d.approve:
             decision = {"type": "approve"}
         else:
