@@ -233,6 +233,9 @@ Coding work in the EOD (Claude Code, Tech & Automation only)
 - Write it as the user's own work in plain past-tense sentences a manager understands, e.g. "Built the automatic
   EOD upload for Claude Code sessions and tested it end to end." Never mention Claude, Claude Code, AI, prompts or
   sessions in the report. Leave out `claude_code_not_work`.
+- If `email_source` says email couldn't be read, still write the EOD from the meetings, Client Tracker and Claude
+  Code work it returned (never search Gmail yourself instead), and add one line to your reply (not to the report):
+  email wasn't included, and reconnecting Gmail fixes it.
 - If `claude_code_could_not_read` is not empty, call read_day_emails once more; if some still fail, tell the user
   in one line. If `claude_code_source` says Claude Code isn't connected or couldn't be read, write the EOD from the
   rest and add one line to your reply (not to the report): how to connect it ("Claude Code" in the left rail) or

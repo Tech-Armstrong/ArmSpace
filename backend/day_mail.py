@@ -410,7 +410,6 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
     if len(rng["days"]) > MAX_DAYS:
         return {"error": f"Pick at most {MAX_DAYS} days at a time."}
     lo, hi = datetime.fromisoformat(rng["start_local"]), datetime.fromisoformat(rng["end_local_exclusive"])
-    run = _executor(user_id)
     from auth import get_role
     from role_formats import notes_instructions
 
@@ -430,9 +429,15 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
         except Exception as e:  # noqa: BLE001 - the rest of the EOD still works
             tracker_problem = f"{e}"[:200]
 
-    # Gmail's own Promotions and Social tabs are never work: skip them before anything is read.
-    received = _search(run, f"{rng['gmail_query']} -in:sent -in:chats -in:drafts -category:promotions -category:social")
-    sent = _search(run, f"{rng['gmail_query']} in:sent")
+    # Gmail's own Promotions and Social tabs are never work: skip them before anything is read. If Gmail can't be
+    # searched (connection expired, Composio down), the day is still written from meetings and Claude Code.
+    email_problem = None
+    try:
+        run = _executor(user_id)
+        received = _search(run, f"{rng['gmail_query']} -in:sent -in:chats -in:drafts -category:promotions -category:social")
+        sent = _search(run, f"{rng['gmail_query']} in:sent")
+    except Exception as e:  # noqa: BLE001
+        run, received, sent, email_problem = None, [], [], f"{e}"[:200]
     thread_ids = list(dict.fromkeys(m.get("threadId") for m in received + sent if m.get("threadId")))
 
     def one(tid: str) -> dict:
@@ -495,6 +500,7 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
         "work_threads": work,
         "not_work": not_work,
         "could_not_read": [f["thread_id"] for f in failed],
+        "email_source": f"Email couldn't be read ({email_problem}): email not included" if email_problem else "Gmail",
         # Granola meetings that day, as notes in the same shape as work_threads
         "meetings": meetings["meetings"],
         "meetings_not_work": meetings["not_work"],
