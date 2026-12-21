@@ -893,6 +893,23 @@ function ProjectDetails({ project: p, saving, onChange, onRename, onClose, onArc
 }
 
 /* ---------------- Sprints: the week's deliverables, from each one's history ---------------- */
+
+/** What was done on a deliverable, from its GitHub commit messages (oldest first): its description in Sprints and on
+ * the CEO dashboard. Nothing when no commit has a message (made by hand, or linked before messages were kept). */
+export function CommitNotes({ item, className = "" }) {
+  const notes = (item.commits || []).filter((r) => r && r.message);
+  if (!notes.length) return null;
+  return (
+    <ul className={`commit-notes ${className}`} aria-label="Commits">
+      {notes.map((r) => (
+        <li key={r.sha}>
+          <span className="commit-note-text">{r.message}</span>
+          <span className="commit-note-sha">{r.sha}{r.at ? ` · ${fmtDate(r.at, false)}` : ""}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 const SPRINT_COLS = [
   { key: "planned", title: "Planned", cls: "is-planned", empty: "Nothing new" },
   { key: "progress", title: "In progress", cls: "is-progress", empty: "Nothing in progress" },
@@ -978,6 +995,7 @@ function Sprints({ projects, onOpen }) {
                   onKeyDown={(e) => { if (e.key === "Enter") onOpen(d.project.key, d.member.id); }}
                   aria-label={`${d.text}, ${d.member.name} on ${d.project.name}`}>
                   <span className="wb-card-desc">{d.text}</span>
+                  <CommitNotes item={d} />
                   <span className="wb-sprint-who">
                     <Avatar member={d.member} size="xs" />
                     <span>{d.member.name.split(" ")[0]} · <strong>{d.project.name}</strong></span>

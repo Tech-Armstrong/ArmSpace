@@ -2202,3 +2202,12 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
 .claude-refresh-icon.is-spinning .icon { animation: spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .claude-refresh-icon.is-spinning .icon { animation: none; opacity: .5; } }
 .claude-checked { margin-top: -4px; font-size: 12px; color: var(--ink-3); }
+
+/* A deliverable's GitHub commit messages, as its description (Sprints board and the CEO dashboard's Sprint) */
+.commit-notes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.commit-notes li { display: flex; flex-direction: column; gap: 1px; padding-left: 8px; border-left: 2px solid var(--rule-strong); }
+.commit-note-text { font-size: 12px; line-height: 1.4; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.commit-note-sha { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); }
+.commit-notes.is-dash { margin-top: 6px; display: inline-flex; width: 100%; } /* inline-flex: not struck through with a delivered item */
+.commit-notes.is-dash .commit-note-text { -webkit-line-clamp: unset; display: block; }

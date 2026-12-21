@@ -4,7 +4,7 @@ import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { api } from "@/lib/api";
 import { formatDate, istWall } from "@/lib/utils";
-import { addDays, dueText, fmtDate, mondayOf, sprintOf, todayIso } from "./Workbench";
+import { CommitNotes, addDays, dueText, fmtDate, mondayOf, sprintOf, todayIso } from "./Workbench";
 
 /*
  * The CEO's dashboard (CEO_EMAILS): a read-only briefing on the Tech & Automation team, from what the team keeps in
@@ -212,7 +212,7 @@ function WeekTable({ week, current, openFirst = false }) {
                           <ul>
                             {r[g.key].map((d) => (
                               <li key={`${d.member.id}:${d.id}`} className={g.key === "done" ? "is-done" : ""}>
-                                <span className="dash-what">{d.text}</span>
+                                <span className="dash-what">{d.text}<CommitNotes item={d} className="is-dash" /></span>
                                 <span className="dash-muted">{firstOf(d.member.name)}</span>
                               </li>
                             ))}

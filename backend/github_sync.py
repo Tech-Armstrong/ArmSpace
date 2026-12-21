@@ -212,6 +212,17 @@ def decide(open_items: list[dict], commits: list[dict], llm=None) -> dict[str, d
     return out
 
 
+_TRAILER = re.compile(r"^\s*(co-authored-by|signed-off-by|reviewed-by|change-id|generated with)\b.*$", re.I | re.M)
+
+
+def note(message: str) -> str:
+    """A commit message as a task description (Sprints, CEO dashboard): its own words, without git trailers
+    (Co-Authored-By, Signed-off-by, ...), blank lines squeezed, at most 600 characters."""
+    text = _TRAILER.sub("", message or "")
+    text = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", text)).strip()
+    return text if len(text) <= 600 else text[:597].rstrip() + "…"
+
+
 def _first_line(message: str) -> str:
     line = (message or "").strip().splitlines()[0] if (message or "").strip() else "Code changes"
     line = re.sub(r"^(feat|fix|chore|refactor|docs|style|test|perf|build|ci)(\([^)]*\))?!?:\s*", "", line, flags=re.I)
@@ -226,6 +237,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
     today = datetime.now(TZ).date().isoformat()
     short = {c["sha"]: c["sha"][:7] for c in commits}
     urls = {c["sha"]: c.get("url") for c in commits}
+    notes = {c["sha"]: note(c["message"]) for c in commits}
     results = {}
     with db.engine().begin() as c:
         row = c.execute(select(w.c.key, w.c.deliverables).where(w.c.key == key)).first()
@@ -236,7 +248,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
         def link(item, sha):
             refs = [r for r in item.get("commits") or [] if isinstance(r, dict)]
             if not any(r.get("sha") == short[sha] for r in refs):
-                refs.append({"sha": short[sha], "url": urls[sha]})
+                refs.append({"sha": short[sha], "url": urls[sha], "message": notes[sha], "at": today})
             item["commits"] = refs[-10:]
 
         for sha, d in decisions.items():
