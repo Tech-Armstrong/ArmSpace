@@ -760,8 +760,8 @@ function ProjectDetails({ project: p, saving, onChange, onRename, onClose, onArc
 
   const members = p.members || [];
   const { done, total } = projectCounts(p, today);
-  const delivered = members.reduce((n, m) => n + (m.deliverables || []).filter((d) => d.done).length, 0);
-  const deliverables = members.reduce((n, m) => n + (m.deliverables || []).length, 0);
+  const delivered = (p.deliverables || []).filter((d) => d.done).length;
+  const deliverables = (p.deliverables || []).length;
   const folders = p.folders?.length ? p.folders : (p.folder && !p.manual ? [p.folder] : []);
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
@@ -1046,7 +1046,7 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
   }, []);
 
   const others = (project.members || []).filter((m) => m.id !== member.id);
-  const deliverables = member.deliverables || [];
+  const deliverables = project.deliverables || []; // one list for the whole team
   const delivered = deliverables.filter((d) => d.done).length;
 
   return (
@@ -1083,13 +1083,13 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
 
           <div className="wb-deliver">
             <header className="wb-deliver-head">
-              <h3>Deliverables</h3>
+              <h3>Deliverables <small className="wb-faint">· whole team</small></h3>
               <span className="wb-panel-count">
                 {deliverables.length ? `${delivered}/${deliverables.length} delivered` : "In priority order"}
               </span>
             </header>
             <DeliverableList items={deliverables} today={today} disabled={saving}
-              onSave={(items) => onChange({ deliverables: items })} />
+              onSave={(items) => onChange({ deliverables: items, seen: deliverables.map((d) => d.id) })} />
           </div>
         </section>
 
@@ -1206,6 +1206,11 @@ function DeliverableList({ items, today, disabled, onSave }) {
                 ) : (
                   <span className="wb-item-text" onDoubleClick={() => !i.done && setEditing(i.id)}>
                     {i.text}
+                    {i.done && i.done_by_name && (
+                      <small className="wb-item-meta">
+                        <span className="wb-done-by"><Icon name="check" />Completed by {i.done_by_name}{i.done_at ? ` · ${fmtDate(i.done_at)}` : ""}</span>
+                      </small>
+                    )}
                     <Commits item={i} />
                   </span>
                 )}

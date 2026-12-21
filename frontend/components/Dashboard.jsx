@@ -247,7 +247,7 @@ function ProjectTable({ projects, today, openFirst = false }) {
       <tbody>
         {[...projects].sort(byStatus).map((p) => {
           const members = p.members || [];
-          const all = members.flatMap((m) => m.deliverables || []);
+          const all = p.deliverables || members.flatMap((m) => m.deliverables || []); // the team's one list
           const delivered = all.filter((d) => d.done).length;
           const late = members.reduce((n, m) => n + marked(m, "overdue"), 0);
           const isOpen = open === p.key;

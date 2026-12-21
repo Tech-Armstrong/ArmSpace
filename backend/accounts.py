@@ -58,10 +58,18 @@ def _merge_workbench_lists(c, src: str, dst: str, report: list, apply: bool) -> 
                 data = json.loads(getattr(r, field) or "{}")
             except ValueError:
                 continue
-            if not isinstance(data, dict) or src not in data:
+            if not isinstance(data, dict):
                 continue
-            data[dst] = (data.get(dst) or []) + (data.pop(src) or [])
-            values[field] = json.dumps(data, ensure_ascii=False)
+            changed = False
+            for item in data.get("_shared") or []:  # the team's shared deliverables: who it's for, who ticked it
+                for k in ("owner", "done_by"):
+                    if isinstance(item, dict) and item.get(k) == src:
+                        item[k], changed = dst, True
+            if src in data:
+                data[dst] = (data.get(dst) or []) + (data.pop(src) or [])
+                changed = True
+            if changed:
+                values[field] = json.dumps(data, ensure_ascii=False)
         if values:
             if apply:
                 c.execute(update(w).where(w.c.key == r.key).values(**values))

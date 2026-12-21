@@ -13,7 +13,9 @@ someone renames one project to the other's name and merges them: the old name is
 - status: one of STATUSES (the board columns). Until someone sets it: "In progress" if anyone worked on it in the
   last 14 days, else "On hold";
 - description: from the project's README (sent by the uploader), unless someone writes one;
-- per team member: their agenda (a to-do list) and deliverables (with due dates) on it, kept in the Workbench;
+- deliverables (with due dates): ONE list per project for the whole team. Anyone can add, edit or tick one; a
+  ticked deliverable shows who ticked it (done_by); GitHub commits tick them too, for whoever made the commit
+  (github_sync.py). Each member also has an agenda (a to-do list) on it;
 - members: every team member, with their first and last activity on it.
 Choices made in the Workbench (name, status, start date) are shared by the whole team (`workbench_projects`), and so
 is each project's architecture diagram (see architecture.py).
@@ -135,7 +137,11 @@ def _combined(target, source) -> dict:
     """Values for `target` after `source` is merged into it: everyone's lists put together, and the name, status,
     start date and description kept from the target where it has them."""
     values = {}
-    for field in ("agenda", "deliverables"):
+    a, b = _shared(getattr(target, "deliverables", None)), _shared(getattr(source, "deliverables", None))
+    if b:
+        have = {i.get("id") for i in a}
+        values["deliverables"] = _dump_shared(a + [i for i in b if i.get("id") not in have])
+    for field in ("agenda",):
         a, b = _by_member(getattr(target, field, None)), _by_member(getattr(source, field, None))
         if not b:
             continue
@@ -291,6 +297,7 @@ def board(viewer: str | None = None) -> dict:
     for key in choices:  # projects added by hand in the Workbench (no Claude Code work on them yet)
         proj[key]
     now = db.utcnow()
+    names = {t["id"]: t["name"] for t in members}
     out = []
     for key, e in proj.items():
         if not key:
@@ -309,7 +316,7 @@ def board(viewer: str | None = None) -> dict:
         folder = max(set(e["names"]), key=e["names"].count) if e["names"] else (
             choice.display_name if choice and choice.display_name else key)
         agenda = _by_member(choice.agenda if choice else None)
-        deliverables = _by_member(choice.deliverables if choice else None)
+        shared = _named(_shared(choice.deliverables if choice else None), names)
         out.append({
             "key": key,
             "name": (choice.display_name if choice and choice.display_name else None) or folder,
@@ -327,13 +334,14 @@ def board(viewer: str | None = None) -> dict:
             "description_set": bool(choice and choice.description),
             "manual": manual,
             "architecture": architecture.load(choice.architecture if choice else None),
+            "deliverables": shared,  # the whole team's list, in priority order
             "members": [{
                 "id": t["id"], "name": t["name"], "connected": t["id"] in connected,
                 "sessions": mem[t["id"]]["sessions"] if t["id"] in mem else 0,
                 "first_activity": _date_str(mem[t["id"]]["first"]) if t["id"] in mem else None,
                 "last_active": _iso_z(mem[t["id"]]["last"]) if t["id"] in mem else None,
                 "agenda": agenda.get(t["id"], []),
-                "deliverables": deliverables.get(t["id"], []),
+                "deliverables": [i for i in shared if _credited(i) == t["id"]],  # ticked by them, or theirs and open
             } for t in members],
         })
     out.sort(key=lambda x: x["last_active"] or "", reverse=True)
@@ -358,6 +366,74 @@ def _by_member(raw) -> dict[str, list[dict]]:
     except ValueError:
         return {}
     return {k: v for k, v in data.items() if isinstance(v, list)} if isinstance(data, dict) else {}
+
+
+SHARED = "_shared"
+
+
+def _shared(raw) -> list[dict]:
+    """A project's deliverables as one list. Rows saved before the list was shared ({member: [...]}) are read as one
+    list too: each item is that member's (owner), and a ticked one was ticked by them."""
+    data = _by_member(raw)
+    items = [dict(i) for i in data.get(SHARED, []) if isinstance(i, dict)]
+    have = {i.get("id") for i in items}
+    for member, lst in data.items():
+        if member == SHARED:
+            continue
+        for i in lst:
+            if isinstance(i, dict) and i.get("id") not in have:
+                i = {**i, "owner": i.get("owner") or member}
+                if i.get("done") and not i.get("done_by"):
+                    i["done_by"] = member
+                items.append(i)
+                have.add(i.get("id"))
+    return items
+
+
+def _dump_shared(items: list[dict]) -> str:
+    return json.dumps({SHARED: items}, ensure_ascii=False)
+
+
+def _credited(item: dict) -> str | None:
+    """Whose deliverable it counts as in the per-person views: who ticked it, else who it is for."""
+    return item.get("done_by") if item.get("done") else item.get("owner")
+
+
+def _named(items: list[dict], names: dict) -> list[dict]:
+    """Items with the names of who ticked them and who they are for (for the page)."""
+    out = []
+    for i in items:
+        i = dict(i)
+        if i.get("done_by"):
+            i["done_by_name"] = names.get(i["done_by"]) or i["done_by"].split("@")[0].replace(".", " ").title()
+        if i.get("owner"):
+            i["owner_name"] = names.get(i["owner"]) or i["owner"].split("@")[0].replace(".", " ").title()
+        out.append(i)
+    return out
+
+
+def _merge_deliverables(current: list[dict], submitted: list[dict], seen, user_id: str, member: str | None,
+                        today: str) -> list[dict]:
+    """The list after one person's change. `submitted` is the list as they see it now, `seen` the ids their page had
+    loaded (None: all of them): items added meanwhile (by a teammate or from GitHub) are kept, not lost. Who
+    ticked an item (done_by, done_at), who it is for (owner) and where it came from (source) are the server's own."""
+    before = {i.get("id"): i for i in current}
+    seen = set(before) if seen is None else {str(x) for x in seen}
+    out = []
+    for item in submitted:
+        prev = before.get(item["id"]) or {}
+        item["owner"] = prev.get("owner") or member or user_id
+        if prev.get("source"):
+            item["source"] = prev["source"]
+        if item["done"]:
+            if prev.get("done") and prev.get("done_by"):
+                item["done_by"], item["done_at"] = prev["done_by"], prev.get("done_at")
+            else:  # ticked now: by whoever ticked it
+                item["done_by"], item["done_at"] = user_id, today
+        out.append(item)
+    ids = {i["id"] for i in out}
+    out += [i for i in current if i.get("id") not in ids and i.get("id") not in seen]
+    return _stamp(current, out, today)[:MAX_ITEMS]
 
 
 STAGES = ("progress", "overdue")  # what a deliverable is marked as on the map; None: not started yet
@@ -500,8 +576,11 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
         values["architecture"] = json.dumps(diagram, ensure_ascii=False) if diagram else None
     lists = {f: _clean_items(changes[f], with_due=True) for f in ("agenda", "deliverables") if f in changes}
     member = str(changes.get("member") or "").strip().lower()
-    if lists and member not in {m["id"] for m in team()}:
+    team_ids = {m["id"] for m in team()}
+    if "agenda" in lists and member not in team_ids:
         raise ValueError("Say whose list this is: a member of the team.")
+    if member not in team_ids:
+        member = None  # deliverables are the whole team's: a new one is for whoever adds it
     if not values and not lists:
         raise ValueError("Nothing to change.")
     projects = board()["projects"]
@@ -529,10 +608,15 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
             else:
                 c.execute(w.insert().values(key=alias, merged_into=key, updated_by=user_id, updated_at=db.utcnow()))
         row = c.execute(select(w.c.key, w.c.agenda, w.c.deliverables).where(w.c.key == key)).first()
-        for field, items in lists.items():  # read and write in one transaction: other members' lists stay as they are
-            current = _by_member(getattr(row, field) if row else None)
-            current[member] = _stamp(current.get(member, []), items, datetime.now(TZ).date().isoformat())
-            values[field] = json.dumps(current, ensure_ascii=False)
+        today = datetime.now(TZ).date().isoformat()
+        if "agenda" in lists:  # read and write in one transaction: other members' agendas stay as they are
+            current = _by_member(row.agenda if row else None)
+            current[member] = _stamp(current.get(member, []), lists["agenda"], today)
+            values["agenda"] = json.dumps(current, ensure_ascii=False)
+        if "deliverables" in lists:  # the team's one list
+            seen = changes.get("seen") if isinstance(changes.get("seen"), list) else None
+            values["deliverables"] = _dump_shared(_merge_deliverables(
+                _shared(row.deliverables if row else None), lists["deliverables"], seen, user_id, member, today))
         if row:
             c.execute(update(w).where(w.c.key == key).values(**values))
         else:

@@ -6,6 +6,7 @@ in GITHUB_WEBHOOK_SECRET). For each new commit:
   (each Claude Code uploader reads its folders' GitHub remote), else the same name (case, spaces and punctuation
   ignored, renamed/merged names followed). A repo with no project yet becomes one with the first team member's
   push, unless its project was deleted in the Workbench;
+- the deliverables: the project's one list for the whole team; what a commit completes is credited to its author;
 - the person: the commit author's email if it is a team member's, else GITHUB_USERS ("github-login-or-email=member
   email,..."), else the pusher's;
 - then, once per push for each person and project, the AI compares the commits with that person's open
@@ -35,7 +36,7 @@ from datetime_tools import TZ
 MAX_COMMITS = 50  # per push
 SYSTEM = """You update a software team's task board from their git commits.
 
-You get ONE person's open deliverables on ONE project (id, text, due date) and the commits they just pushed to
+You get a team's open deliverables on ONE project (id, text, due date) and the commits one of them just pushed to
 that project (sha, message). For each commit decide:
 - completes: ids of open deliverables this commit clearly finishes (the commit says it is done, fixed, added,
   shipped). Only when the commit really finishes it; most commits finish nothing.
@@ -189,8 +190,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
     results = {}
     with db.engine().begin() as c:
         row = c.execute(select(w.c.key, w.c.deliverables).where(w.c.key == key)).first()
-        current = workbench._by_member(row.deliverables if row else None)
-        old = current.get(member, [])
+        old = workbench._shared(row.deliverables if row else None)  # the team's one list
         items = [dict(i) for i in old]
         by_id = {i.get("id"): i for i in items}
 
@@ -205,6 +205,8 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
             for i in d["completes"]:
                 if i in by_id:
                     by_id[i]["done"], by_id[i]["stage"] = True, None
+                    if not by_id[i].get("done_by"):  # completed by whoever made the commit
+                        by_id[i]["done_by"], by_id[i]["done_at"] = member, today
                     link(by_id[i], sha)
                     done.append(by_id[i]["text"])
             prog = []
@@ -215,7 +217,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
                     prog.append(by_id[i]["text"])
             if d["task"] and not done and not prog:
                 item = {"id": secrets.token_hex(6), "text": d["task"], "done": True, "due": None, "stage": None,
-                        "source": "github"}
+                        "source": "github", "owner": member, "done_by": member, "done_at": today}
                 link(item, sha)
                 items.append(item)
                 by_id[item["id"]] = item
@@ -223,8 +225,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
             else:
                 results[sha] = "; ".join(filter(None, [f"ticked: {', '.join(done)}" if done else "",
                                                        f"in progress: {', '.join(prog)}" if prog else ""]))
-        current[member] = workbench._stamp(old, items, today)
-        value = json.dumps(current, ensure_ascii=False)
+        value = workbench._dump_shared(workbench._stamp(old, items, today)[:workbench.MAX_ITEMS])
         if row:
             c.execute(update(w).where(w.c.key == key).values(deliverables=value, updated_by=member,
                                                              updated_at=db.utcnow()))
@@ -294,8 +295,7 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
     for member, group in groups.items():
         try:
             row = next((p for p in projects if p["key"] == key), None)
-            mine = next((m for m in (row or {}).get("members") or [] if m.get("id") == member), None)
-            open_items = [i for i in (mine or {}).get("deliverables") or [] if not i.get("done")]
+            open_items = [i for i in (row or {}).get("deliverables") or [] if not i.get("done")]  # the team's list
             decisions = decide(open_items, group, llm)
             results = _apply(key, member, decisions, group)
             for c, r in zip(group, results):

@@ -2192,3 +2192,8 @@ button.arch-chip:hover { background: color-mix(in srgb, var(--k, var(--accent)) 
 .wb-commits a:hover { text-decoration: underline; }
 .wb-repo { text-decoration: none; margin-right: 6px; }
 .wb-repo:hover code { text-decoration: underline; }
+/* Workbench deliverables: who completed it (inline-flex: not struck through with the text) */
+.wb-item-text small.wb-item-meta { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; width: 100%; margin-top: 2px; font-size: 11.5px; color: var(--ink-3); text-decoration: none; }
+.wb-done-by { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-weight: 500; }
+.wb-done-by svg { width: 11px; height: 11px; }
+.wb-deliver-head h3 small { font-size: 12px; font-weight: 400; }
