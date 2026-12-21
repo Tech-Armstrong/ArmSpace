@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
+import { rememberMe, setRememberMe } from "@/lib/utils";
 
 export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales", "Accounts"];
 
@@ -125,6 +126,8 @@ function EmailStep({ initial, initialRole, initialManager, initialPerson, shared
   const [role, setRole] = useState(initialRole || "");
   const [manager, setManager] = useState(initialManager || EMPTY_MANAGER);
   const [person, setPerson] = useState(initialPerson || "");
+  const [remember, setRemember] = useState(true); // ticked by default; this device's last choice once mounted
+  useEffect(() => { setRemember(rememberMe()); }, []);
   const shared = Boolean(sharedMailbox(value, sharedLogins)); // the team's shared login: just their name
   const member = !shared && isTeamEmail(value, sharedPeople); // a teammate's own address: nothing else to ask
   const leader = !shared && !member && isTeamEmail(value, leaders); // the CEO: straight to the dashboard
@@ -179,6 +182,10 @@ function EmailStep({ initial, initialRole, initialManager, initialPerson, shared
             <ManagerPicker value={manager} onChange={setManager} eod={eod} />
           </>
         )}
+        <label className="remember-me">
+          <input type="checkbox" checked={remember} onChange={(e) => { setRemember(e.target.checked); setRememberMe(e.target.checked); }} />
+          <span>Remember me on this device</span>
+        </label>
         <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !ready}>
           {busy ? "Checking…" : "Continue"}
         </button>

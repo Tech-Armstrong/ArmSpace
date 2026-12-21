@@ -94,3 +94,12 @@ export function autoGrow(t, max = 200) {
 
 let nextId = 0;
 export const uid = () => `m${++nextId}`;
+
+// "Remember me" on the sign-in page: ticked unless this device was told otherwise
+const REMEMBER_KEY = "remember-me";
+export function rememberMe() {
+  try { return localStorage.getItem(REMEMBER_KEY) !== "0"; } catch { return true; }
+}
+export function setRememberMe(on) {
+  try { localStorage.setItem(REMEMBER_KEY, on ? "1" : "0"); } catch { /* private mode: the default is used */ }
+}

@@ -42,7 +42,7 @@ if hasattr(time, "tzset"):  # Linux / macOS (Azure App Service); Windows uses th
 from datetime_tools import TZ  # noqa: E402 - India time (IST)
 import netfix  # noqa: E402,F401 - IPv4 first for every outgoing connection (see netfix.py)
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -244,6 +244,7 @@ class ConnectIn(BaseModel):
     role: str | None = None
     has_manager: bool | None = None
     manager_email: str | None = None
+    remember: bool = True  # "Remember me" on the sign-in page
 
 
 def _manager_answer(user_id: str, has_manager: bool | None, manager_email: str | None) -> dict | None:
@@ -275,8 +276,12 @@ async def list_apps(request: Request):
 
 
 @app.get("/api/me")
-async def me(request: Request):
-    user_id = current_user(request)
+async def me(request: Request, response: Response):
+    token = request.cookies.get(auth.COOKIE)
+    found = await run_in_threadpool(auth.device, token)
+    user_id = found[0] if found else None
+    if found and found[1]:  # remembered: the year starts again from today's visit
+        _set_device_cookie(response, request, token, True)
     role = await run_in_threadpool(auth.get_role, user_id) if user_id else None
     info = await run_in_threadpool(_eod_info, user_id) if user_id else eod.fixed_recipients()
     return {"user_id": user_id, "role": role, "roles": db.ROLES, "started_at": STARTED_AT,
@@ -435,7 +440,8 @@ async def connect(body: ConnectIn, request: Request):
         raise HTTPException(403, "That app isn't available for your role.")
     if toolkit != VERIFY_TOOLKIT and current_user(request) != user_id:
         raise HTTPException(401, "Sign in with Google first.")
-    state = auth.new_pending(user_id, toolkit, body.role, _manager_answer(user_id, body.has_manager, body.manager_email))
+    state = auth.new_pending(user_id, toolkit, body.role, _manager_answer(user_id, body.has_manager, body.manager_email),
+                             body.remember)
     callback = f"{app_base_url(request)}/api/auth/callback?state={state}"
     try:
         redirect_url, account_id = await run_in_threadpool(cs.start_link, user_id, toolkit, callback)
@@ -465,7 +471,7 @@ def _finish_sign_in(p: dict, device_user: str | None) -> tuple[str, str | None]:
         if address not in auth.mailboxes(user_id):  # on the team login: its mailbox (or a dedicated person's own)
             cs.delete_account(account_id)  # never keep someone else's mailbox under this id
             return f"/?auth_error=mismatch&got={quote(address or 'unknown')}", None
-        token = auth.issue_device(user_id)
+        token = auth.issue_device(user_id, p.get("remember", True))
         if p.get("role"):  # chosen on the first screen; saved now that we know the email is theirs
             auth.set_role(user_id, p["role"])
         if p.get("manager"):  # reporting manager answer from the first screen, same rule
@@ -494,9 +500,15 @@ async def auth_callback(request: Request, state: str = ""):
         return RedirectResponse("/?auth_error=failed", status_code=303)
     resp = RedirectResponse(location, status_code=303)
     if token:
-        secure = request.url.scheme == "https" or PUBLIC_URL.startswith("https://")
-        resp.set_cookie(auth.COOKIE, token, max_age=auth.COOKIE_MAX_AGE, httponly=True, samesite="lax", secure=secure)
+        _set_device_cookie(resp, request, token, p.get("remember", True))
     return resp
+
+
+def _set_device_cookie(resp: Response, request: Request, token: str, remember: bool) -> None:
+    """Remembered: kept for a year (renewed on each visit). Not: a browser-session cookie, gone when it closes."""
+    secure = request.url.scheme == "https" or PUBLIC_URL.startswith("https://")
+    resp.set_cookie(auth.COOKIE, token, max_age=auth.COOKIE_MAX_AGE if remember else None, httponly=True,
+                    samesite="lax", secure=secure)
 
 
 @app.post("/api/logout")

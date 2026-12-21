@@ -122,6 +122,9 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); }
 .signin-form label { font-weight: 500; font-size: 13px; }
 .signin-form input { height: 44px; font-size: 15px; }
 .field-help { margin: 0 0 12px; font-size: 13px; color: var(--ink-3); }
+.signin-form .remember-me { display: inline-flex; align-items: center; gap: 9px; align-self: flex-start; margin: 4px 0 6px;
+  font-weight: 400; font-size: 13.5px; color: var(--ink-2); cursor: pointer; user-select: none; }
+.signin-form .remember-me input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .form-error { margin: 4px 0 0; min-height: 1.3em; color: var(--no); font-size: 13px; }
 .signin-lede strong { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .signin-wait { margin-top: 40px; }

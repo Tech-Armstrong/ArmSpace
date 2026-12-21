@@ -85,6 +85,7 @@ devices = Table(
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
     Column("created_at", Stamp, nullable=False, default=utcnow),
     Column("last_seen_at", Stamp),
+    Column("remember", Boolean),  # "Remember me" at sign-in; False: ends with the browser or 12 hours unused
     mysql_charset="utf8mb4",
 )
 
@@ -424,6 +425,7 @@ NEW_COLUMNS = [
     ("workbench_projects", "hidden_at"),
     ("workbench_projects", "merged_into"),
     ("workbench_projects", "architecture"),
+    ("devices", "remember"),
 ]
 
 

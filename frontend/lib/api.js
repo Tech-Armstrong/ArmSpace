@@ -1,3 +1,5 @@
+import { rememberMe } from "./utils";
+
 // Client for server.py.
 //
 // Turn:      { status: "done", reply, todos } | { status: "needs_approval", approvals }
@@ -113,7 +115,7 @@ export const api = {
       user_id: userId, role: role || null, ...managerBody(manager), ...(person ? { person } : {}),
     }, 45000), 2),
   connect: (userId, toolkit, role, manager) =>
-    post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager) }),
+    post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager), remember: rememberMe() }),
   setManager: (manager) => post("/api/manager", managerBody(manager)),
   logout: () => post("/api/logout", {}),
   // leave days (YYYY-MM-DD)

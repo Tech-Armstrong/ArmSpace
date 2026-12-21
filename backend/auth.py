@@ -25,7 +25,8 @@ from sqlalchemy import delete, false, or_, select, update
 import db
 
 COOKIE = "eod_device"
-COOKIE_MAX_AGE = 60 * 60 * 24 * 90  # 90 days
+COOKIE_MAX_AGE = 60 * 60 * 24 * 365  # "Remember me": a year from the last visit (the cookie is renewed on each visit)
+SESSION_IDLE = 60 * 60 * 12  # not remembered: the cookie ends with the browser, the sign-in after 12 hours unused
 PENDING_TTL = 15 * 60  # a sign-in link must be finished within 15 minutes
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -186,30 +187,40 @@ def _hash(token: str) -> str:
 
 
 # ---------- devices ----------
-def issue_device(user_id: str) -> str:
+def issue_device(user_id: str, remember: bool = True) -> str:
     """New device token for a verified user. Returns the raw token (goes into the cookie only)."""
     token = secrets.token_urlsafe(32)
     now = db.utcnow()
     with db.engine().begin() as c:
         db.ensure_user(c, user_id)
-        c.execute(db.devices.insert().values(token_hash=_hash(token), user_id=user_id, created_at=now, last_seen_at=now))
+        c.execute(db.devices.insert().values(token_hash=_hash(token), user_id=user_id, created_at=now, last_seen_at=now,
+                                             remember=bool(remember)))
         c.execute(update(db.users).where(db.users.c.id == user_id).values(last_login_at=now))
     return token
 
 
-def device_user(token: str | None) -> str | None:
+def device(token: str | None) -> tuple[str, bool] | None:
+    """(user id, remembered) for a device cookie, or None. Kept alive by use: a remembered sign-in lasts a year
+    from the last visit, one that isn't 12 hours."""
     if not token:
         return None
     with db.engine().begin() as c:
         row = c.execute(select(db.devices).where(db.devices.c.token_hash == _hash(token))).first()
         if not row:
             return None
-        if db.utcnow() - row.created_at > timedelta(seconds=COOKIE_MAX_AGE):
+        remember = row.remember is not False  # older sign-ins (before the choice existed) are remembered
+        idle = db.utcnow() - (row.last_seen_at or row.created_at)
+        if idle > timedelta(seconds=COOKIE_MAX_AGE if remember else SESSION_IDLE):
             c.execute(delete(db.devices).where(db.devices.c.token_hash == row.token_hash))
             return None
-        if not row.last_seen_at or db.utcnow() - row.last_seen_at > timedelta(hours=1):  # don't write on every call
+        if idle > timedelta(minutes=10 if not remember else 60):  # don't write on every call
             c.execute(update(db.devices).where(db.devices.c.token_hash == row.token_hash).values(last_seen_at=db.utcnow()))
-        return row.user_id
+        return row.user_id, remember
+
+
+def device_user(token: str | None) -> str | None:
+    found = device(token)
+    return found[0] if found else None
 
 
 def revoke_device(token: str | None) -> None:
@@ -333,7 +344,8 @@ def set_display_name(user_id: str, name: str) -> str:
 
 
 # ---------- pending sign-in links (in memory) ----------
-def new_pending(user_id: str, toolkit: str, role: str | None = None, manager: dict | None = None) -> str:
+def new_pending(user_id: str, toolkit: str, role: str | None = None, manager: dict | None = None,
+                remember: bool = True) -> str:
     """One-time state for a sign-in link, so the callback knows who and what it is for."""
     state = secrets.token_urlsafe(24)
     now = time.time()
@@ -342,7 +354,7 @@ def new_pending(user_id: str, toolkit: str, role: str | None = None, manager: di
             _pending.pop(k, None)
         # role is only applied after Google sign-in proves the email is theirs
         _pending[state] = {"user_id": user_id, "toolkit": toolkit, "account_id": None, "created": now,
-                           "role": valid_role(role), "manager": manager}  # manager: already validated, or None
+                           "role": valid_role(role), "manager": manager, "remember": bool(remember)}  # manager: already validated, or None
     return state
 
 
