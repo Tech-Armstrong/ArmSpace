@@ -7,8 +7,10 @@ in GITHUB_WEBHOOK_SECRET). For each new commit:
   ignored, renamed/merged names followed). A repo with no project yet becomes one with the first team member's
   push, unless its project was deleted in the Workbench;
 - the deliverables: the project's one list for the whole team; what a commit completes is credited to its author;
-- the person: the commit author's email if it is a team member's, else GITHUB_USERS ("github-login-or-email=member
-  email,..."), else the pusher's;
+- the person: commits are made as the team login (techops), so mostly: the team member whose Claude Code session on
+  this project was going on when the commit was made (or ended up to 3 hours before), else the only person who has
+  worked on the project. A team member's own commit email or GITHUB_USERS ("github-login-or-email=member email")
+  wins when there is one. When nobody can be told, the deliverables are still updated, just without a name;
 - then, once per push for each person and project, the AI compares the commits with that person's open
   deliverables on the project: a deliverable a commit finishes is ticked, one it only works on is marked in progress,
   and a commit that matches none is added as a new deliverable, already ticked.
@@ -25,7 +27,7 @@ import os
 import re
 import secrets
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 
@@ -92,6 +94,43 @@ def _member(commit: dict, pusher: dict, team: dict[str, str]) -> str | None:
     name = str(author.get("name") or "").strip().lower()  # last resort: the same display name
     hits = [m for m, n in team.items() if name and n.lower() == name]
     return hits[0] if len(hits) == 1 else None
+
+
+SESSION_BEFORE = timedelta(hours=3)  # a commit belongs to a Claude Code session that ended at most this long before it
+SESSION_AFTER = timedelta(minutes=20)  # ... or started at most this long after it (clocks, a commit made mid-session)
+
+
+def _commit_time(commit: dict) -> datetime | None:
+    """The commit's time as naive UTC (like claude_sessions), from GitHub's ISO timestamp with offset."""
+    try:
+        t = datetime.fromisoformat(str(commit.get("timestamp") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
+
+
+def _from_sessions(key: str, when: datetime | None, team: dict[str, str], project: dict | None) -> str | None:
+    """Who made a commit that names nobody (everyone commits as the team login): the team member whose Claude Code
+    session on this project was going on when it was made, or ended shortly before. Else, if only one person has
+    ever worked on the project in Claude Code, them. None when it can't be told."""
+    if when is not None and team:
+        s = db.claude_sessions
+        aliases = workbench._aliases()
+        with db.engine().connect() as c:
+            rows = c.execute(select(s.c.user_id, s.c.project, s.c.first_at, s.c.last_at).where(
+                s.c.user_id.in_(list(team)), s.c.last_at >= when - SESSION_BEFORE,
+                s.c.first_at <= when + SESSION_AFTER)).all()
+        best = None
+        for r in rows:
+            if not r.project or workbench._resolve(workbench._key(r.project), aliases) != key:
+                continue
+            gap = timedelta(0) if r.first_at - SESSION_AFTER <= when <= r.last_at else abs(when - r.last_at)
+            if best is None or gap < best[0]:
+                best = (gap, r.user_id)
+        if best:
+            return best[1]
+    workers = [m["id"] for m in (project or {}).get("members") or [] if m.get("sessions") and m["id"] in team]
+    return workers[0] if len(workers) == 1 else None
 
 
 def _project(repo: str, projects: list[dict]) -> str | None:
@@ -205,7 +244,7 @@ def _apply(key: str, member: str, decisions: dict[str, dict], commits: list[dict
             for i in d["completes"]:
                 if i in by_id:
                     by_id[i]["done"], by_id[i]["stage"] = True, None
-                    if not by_id[i].get("done_by"):  # completed by whoever made the commit
+                    if not by_id[i].get("done_by"):  # completed by whoever made the commit (None: not known)
                         by_id[i]["done_by"], by_id[i]["done_at"] = member, today
                     link(by_id[i], sha)
                     done.append(by_id[i]["text"])
@@ -261,15 +300,19 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
     projects = workbench.board()["projects"]
     key = _project(repo, projects)
     groups, records = {}, []
-    if not key:  # no project yet: made from the repo once a team member's commit is in this push
-        first = next((m for c in commits if c["id"] not in seen and c.get("distinct") is not False
-                      and not str(c.get("message") or "").lower().startswith("merge ")
-                      and (m := _member(c, payload.get("pusher") or {}, team))), None)
-        if first:
-            key = _new_project(repo, first)
+    fresh = [c for c in commits if c["id"] not in seen and c.get("distinct") is not False
+             and str(c.get("message") or "").strip() and not str(c.get("message")).lower().startswith("merge ")]
+    if not key and fresh:  # no project yet: made from the repo (by whoever is known, else the team login)
+        from auth import shared_logins
+
+        by = next((m for c in fresh if (m := _member(c, payload.get("pusher") or {}, team))), None) \
+            or (shared_logins() or [None])[0] or next(iter(team), None)
+        if by:
+            key = _new_project(repo, by)
             if key:
                 projects = workbench.board()["projects"]
                 log(f"{repo}: new Workbench project {key}")
+    project = next((p for p in projects if p["key"] == key), None)
     for c in commits:
         sha, message = c["id"], str(c.get("message") or "").strip()
         if sha in seen:
@@ -279,18 +322,16 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
             records.append({**base, "user_id": None, "status": "skipped", "result": "merge or not a new commit"})
             counts["skipped"] += 1
             continue
-        member = _member(c, payload.get("pusher") or {}, team)
         if not key:
-            records.append({**base, "user_id": member, "status": "no_project",
+            records.append({**base, "user_id": None, "status": "no_project",
                             "result": f"no Workbench project for the repo {repo} (deleted there, or no team member's commit yet)"})
             counts["no_project"] += 1
             continue
+        # who: a team member's own commit email / GITHUB_USERS, else (the team login) whose Claude Code session on
+        # this project it was made in. Nobody known: the deliverables are still updated, just without a name.
+        member = _member(c, payload.get("pusher") or {}, team) or _from_sessions(key, _commit_time(c), team, project)
         if not member:
-            author = (c.get("author") or {})
-            records.append({**base, "user_id": None, "status": "no_member",
-                            "result": f"author {author.get('email') or author.get('username')} is not on the team"})
             counts["no_member"] += 1
-            continue
         groups.setdefault(member, []).append({"sha": sha, "message": message, "url": c.get("url")})
     for member, group in groups.items():
         try:
@@ -302,7 +343,7 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
                 records.append({"sha": c["sha"], "repo": repo[:255], "project_key": key, "user_id": member,
                                 "message": c["message"][:4000], "status": "done", "result": r[:2000]})
             counts["done"] += len(group)
-            log(f"{repo} -> {key}, {member}: {len(group)} commit(s)")
+            log(f"{repo} -> {key}, {member or 'nobody known'}: {len(group)} commit(s)")
         except Exception as e:  # noqa: BLE001 - recorded; the push is answered anyway
             for c in group:
                 records.append({"sha": c["sha"], "repo": repo[:255], "project_key": key, "user_id": member,
