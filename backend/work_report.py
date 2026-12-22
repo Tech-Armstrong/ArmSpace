@@ -43,8 +43,12 @@ TEMPLATE = os.getenv("WORK_REPORT_TEMPLATE", "E:/MyDownloads/Daily_Work_Report_2
 # End Time, ...), kept in the repo so the server always has it.
 INTERN_TEMPLATE = os.getenv("INTERN_WORK_REPORT_TEMPLATE",
                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "Intern_EOD_Report.xlsx"))
-ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE}
+# Relationship Managers start from the same EOD Report sheet (Client, Activity Type, Start / End Time, Status, Next
+# Plan) and can upload their own instead.
+RM_TEMPLATE = os.getenv("RM_WORK_REPORT_TEMPLATE", INTERN_TEMPLATE)
+ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE, "Relationship Manager": RM_TEMPLATE}
 ROLES = tuple(ROLE_TEMPLATES)  # whose EODs always carry their workbook
+TIMES_ONLY = {"Relationship Manager"}  # in the approval card only Start / End change; the rest comes from the report
 TEMPLATE_FILENAME = "Daily_Work_Report.xlsx"
 MAX_BYTES = 1_500_000  # stored base64 in one database row
 MAX_ROWS = 25  # per EOD
@@ -509,6 +513,16 @@ def user_rows(rows) -> list[dict]:
     for r in out:
         r["time_taken"] = execution_time(r["start"], r["end"]) or r["time_taken"]
     return out
+
+
+def with_times(rows: list[dict], edited) -> list[dict]:
+    """The report's own rows with only Start and End taken from the card (TIMES_ONLY roles); Time Taken follows."""
+    times = clean_rows(edited)
+    for r, e in zip(rows, times):
+        if e.get("start") and e.get("end") and execution_time(e["start"], e["end"]):
+            r["start"], r["end"] = e["start"], e["end"]
+            r["time_taken"] = execution_time(r["start"], r["end"])
+    return rows
 
 
 def _hhmm(value) -> str:

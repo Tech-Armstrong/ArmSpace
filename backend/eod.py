@@ -170,7 +170,7 @@ def _report_day(value, subject: str = "") -> "date | None":
 
 
 def _uses_work_report(user_id: str) -> bool:
-    """Tech & Automation and Intern EODs always carry the Daily Work Report."""
+    """Tech & Automation, Intern and Relationship Manager EODs always carry the Daily Work Report."""
     import work_report
 
     return auth.get_role(user_id) in work_report.ROLES
@@ -179,8 +179,11 @@ def _uses_work_report(user_id: str) -> bool:
 def _work_rows(user_id: str, args: dict) -> list[dict]:
     import work_report
 
-    if args.get("final_rows"):  # the rows as the user edited them in the approval card: used as they are
+    times_only = auth.get_role(user_id) in work_report.TIMES_ONLY
+    if args.get("final_rows") and not times_only:  # the rows as the user edited them in the approval card, as they are
         return work_report.user_rows(args["final_rows"])
+    if args.get("final_rows"):  # RMs: only their Start / End times; everything else is worked out as before
+        return work_report.with_times(_work_rows(user_id, {**args, "final_rows": None}), args["final_rows"])
     if not _uses_work_report(user_id):
         return work_report.clean_rows(args.get("work_rows"))
     rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"))
@@ -211,7 +214,8 @@ def _work_report_preview(user_id: str, args: dict) -> dict:
         listed = work_report.dropdown_lists(doc["data"]).get("status") if doc else None
         for r in rows:  # the sheet's own words, so the dropdown shows the right entry
             r["status"] = work_report.sheet_status(r["status"], listed)
-        out["editable"] = {"rows": rows, "statuses": work_report.status_choices(listed)}
+        out["editable"] = {"rows": rows, "statuses": work_report.status_choices(listed),
+                           "times_only": auth.get_role(user_id) in work_report.TIMES_ONLY}
     return {"work_report_file": out}
 
 
@@ -302,10 +306,10 @@ TECH_ROWS_DOC = """
 
 
 INTERN_ROWS_DOC = """
-            work_rows: REQUIRED for this user (Intern): exactly one row per numbered heading, in order,
+            work_rows: REQUIRED for this user ({who}): exactly one row per numbered heading, in order,
                 {{activity, description, client, assigned_by, activity_type, weight, status, next_plan, start, end}}.
-                client: the client the task was for, or "Internal". assigned_by: who gave the task (an RM or
-                colleague, first name){rms}; "-" if not known. activity_type: exactly one of {types}.
+                client: the client the task was for, or "Internal". assigned_by: {assigned}{rms}; "-" if not
+                known. activity_type: exactly one of {types}.
                 status: {statuses}. weight: that task's share of the day as a percentage (all rows together about
                 100), judged from how much work it was. start / end: "HH:MM" ONLY when the user gave the times;
                 otherwise leave them out and the app lays the working day out task by task from the weights.
@@ -313,8 +317,8 @@ INTERN_ROWS_DOC = """
                 any times in the body."""
 
 
-def _intern_rows_doc(user_id: str) -> str:
-    """The Intern's work_rows contract, with the dropdown lists of their own workbook."""
+def _intern_rows_doc(user_id: str, role: str = "Intern") -> str:
+    """The Intern's (or RM's) work_rows contract, with the dropdown lists of their own workbook."""
     import work_report
 
     lists = {}
@@ -326,7 +330,11 @@ def _intern_rows_doc(user_id: str) -> str:
             pass
     quote = lambda xs: ", ".join(f'"{x}"' for x in xs)
     rms = lists.get("assigned_by")
+    rm = role == "Relationship Manager"
     return INTERN_ROWS_DOC.format(
+        who=role,
+        assigned=("the user's own first name for their own client work, or the colleague who asked for it"
+                  if rm else "who gave the task (an RM or colleague, first name)"),
         rms=f" (the sheet's list: {quote(rms)})" if rms else "",
         types=quote(lists.get("type") or ["Research / Analysis", "Portfolio Analysis", "Portfolio Reallocation",
                                           "Data Collection", "Client Report", "Documentation", "Training / Learning", "Other"]),
@@ -373,6 +381,7 @@ def eod_tools(user_id: str) -> list:
         doc = send_eod_report.description
         start = doc.find("work_rows:")
         if start != -1:
-            rows_doc = _intern_rows_doc(user_id) if auth.get_role(user_id) == "Intern" else TECH_ROWS_DOC
+            role = auth.get_role(user_id)
+            rows_doc = _intern_rows_doc(user_id, role) if role in ("Intern", "Relationship Manager") else TECH_ROWS_DOC
             send_eod_report.description = doc[:start].rstrip() + rows_doc
     return [send_eod_report, save_my_name]

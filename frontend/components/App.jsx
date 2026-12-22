@@ -9,16 +9,14 @@ import Workbench from "./Workbench";
 import Icon from "./Icon";
 import MeetingView, { DayMeetings } from "./MeetingView";
 import { Ask, MeetingsWelcome, Notice, Reply, Welcome, Working } from "./Messages";
-import NotesPanel from "./NotesPanel";
 import Rail from "./Rail";
 import SignIn, { CEO_ROLE, EMPTY_MANAGER, ROLES } from "./SignIn";
 import { api } from "@/lib/api";
-import { autoGrow, clockTime, formatDate, fromIso, isoDate, istWall, storage, todayIso, toPlain, uid } from "@/lib/utils";
+import { autoGrow, clockTime, formatDate, fromIso, isoDate, istWall, storage, todayIso, uid } from "@/lib/utils";
 
 const PAGE_MODES = new Set(["tracker", "workbench"]); // workspaces that are pages, not conversations
 const DEFAULT_SUB = "India time · dates without a year mean this year";
 const MEETINGS_SUB = "Your Granola meetings · India time";
-const EMPTY_NOTES = { title: "", summary: "", todos: [], extra: "" };
 // The "Write today's EOD" button: what the chat shows, and what the assistant receives.
 const EOD_DISPLAY = "Write a detailed EOD report from today’s emails and meetings.";
 const EOD_PROMPT =
@@ -71,9 +69,6 @@ export default function App() {
 
   // panels
   const [railOpen, setRailOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [notes, setNotes] = useState(EMPTY_NOTES);
-  const [notesFocus, setNotesFocus] = useState(0);
   const [toastMsg, setToastMsg] = useState("");
   const [leaveDays, setLeaveDays] = useState(() => new Set()); // YYYY-MM-DD strings
   const [holidays, setHolidays] = useState(() => new Map()); // YYYY-MM-DD -> name (company-wide)
@@ -269,7 +264,6 @@ export default function App() {
       if (!sessions.current[next]) startSession(next);
     } else {
       if (next === "tracker") setTrackerOpened(true);
-      setNotesOpen(false); // notes belong to the chat workspaces
     }
     modeRef.current = next;
     setMode(next);
@@ -497,18 +491,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---------- notes ----------
-  function addToNotes(markdown) {
-    const reply = toPlain(markdown);
-    setNotes((n) => ({
-      ...n,
-      title: n.title.trim() ? n.title : topic.title === "New conversation" ? "Email notes" : topic.title,
-      summary: n.summary.trim() && n.summary.trim() !== reply ? `${n.summary.trim()}\n\n---\n\n${reply}` : reply,
-    }));
-    setNotesOpen(true);
-    setNotesFocus((k) => k + 1);
-  }
-
   function copy(reply) {
     navigator.clipboard.writeText(reply).then(() => toast("Copied"), () => toast("Couldn't copy"));
   }
@@ -562,15 +544,8 @@ export default function App() {
 
   // ---------- effects ----------
   useEffect(() => {
-    document.body.classList.toggle("notes-open", notesOpen);
     document.body.classList.toggle("rail-open", railOpen);
-  }, [notesOpen, railOpen]);
-
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") setNotesOpen(false); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  }, [railOpen]);
 
   useEffect(() => {
     const t = threadRef.current;
@@ -658,7 +633,6 @@ export default function App() {
     );
   }
 
-  const openTodos = notes.todos.filter((t) => !t.done).length;
   // "More to say?" only on the latest reply, so the update always applies to the draft just written.
   const lastReplyId = [...items].reverse().find((it) => it.kind === "reply")?.id;
 
@@ -713,10 +687,6 @@ export default function App() {
                 <span>Back to meeting</span>
               </button>
             )}
-            <button className="btn btn-quiet btn-sm" type="button" onClick={() => setNotesOpen((o) => !o)}>
-              <span>Notes</span>
-              {openTodos > 0 && <span className="count">{openTodos}</span>}
-            </button>
           </header>
 
           {meetings && meetingPane && (
@@ -755,7 +725,6 @@ export default function App() {
                     todos={it.todos}
                     time={it.time}
                     busy={busy}
-                    onAddToNotes={() => addToNotes(it.reply)}
                     onCopy={() => copy(it.reply)}
                     onAddMore={it.id === lastReplyId ? addMoreToDraft : undefined}
                   />
@@ -827,17 +796,6 @@ export default function App() {
           </main>
         )}
 
-        <NotesPanel
-          open={notesOpen}
-          notes={notes}
-          setNotes={setNotes}
-          focusKey={notesFocus}
-          sessionId={sessionId}
-          busy={busy}
-          onClose={() => setNotesOpen(false)}
-          onShare={(m) => send(m)}
-          toast={toast}
-        />
       </div>
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </>

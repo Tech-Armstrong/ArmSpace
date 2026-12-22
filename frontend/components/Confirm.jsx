@@ -159,11 +159,13 @@ function executionTime(start, end) {
   return `${Math.floor((b - a) / 60)}:${String((b - a) % 60).padStart(2, "0")}`;
 }
 
-/** The Interns' Daily Work Report: each row's Start and End time and its status can be changed before sending;
- * the execution time follows from Start and End. */
+/** The Daily Work Report rows before sending. Interns can change each row's Start and End time, status and next plan;
+ * Relationship Managers (times_only) only Start and End, the rest is shown as the report worked it out. The execution
+ * time always follows from Start and End. */
 function ReportRowsEditor({ file, rows, locked, onChange }) {
   const set = (i, patch) => onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const statuses = file.editable.statuses;
+  const timesOnly = Boolean(file.editable.times_only);
   return (
     <div className="attach-generated">
       <div className="attach-file">
@@ -188,17 +190,26 @@ function ReportRowsEditor({ file, rows, locked, onChange }) {
                 <td><input type="time" value={r.end || ""} disabled={locked} aria-label={`End time for ${r.activity}`}
                   onChange={(e) => set(i, { end: e.target.value })} /></td>
                 <td className="wr-time">{time || (r.start && r.end ? "End is before start" : "–")}</td>
-                <td>
-                  <select value={r.status} disabled={locked} aria-label={`Status of ${r.activity}`}
-                    onChange={(e) => set(i, { status: e.target.value })}>
-                    {[...new Set([...statuses, r.status].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
-                  </select>
-                </td>
-                <td className="wr-next">
-                  <textarea rows={2} value={r.next_plan === "-" ? "" : r.next_plan || ""} disabled={locked} maxLength={1000}
-                    placeholder="What's next for this task" aria-label={`Next plan of action for ${r.activity}`}
-                    onChange={(e) => set(i, { next_plan: e.target.value })} />
-                </td>
+                {timesOnly ? (
+                  <>
+                    <td className="wr-fixed">{r.status || "–"}</td>
+                    <td className="wr-next wr-fixed">{r.next_plan && r.next_plan !== "-" ? r.next_plan : "–"}</td>
+                  </>
+                ) : (
+                  <>
+                    <td>
+                      <select value={r.status} disabled={locked} aria-label={`Status of ${r.activity}`}
+                        onChange={(e) => set(i, { status: e.target.value })}>
+                        {[...new Set([...statuses, r.status].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </td>
+                    <td className="wr-next">
+                      <textarea rows={2} value={r.next_plan === "-" ? "" : r.next_plan || ""} disabled={locked} maxLength={1000}
+                        placeholder="What's next for this task" aria-label={`Next plan of action for ${r.activity}`}
+                        onChange={(e) => set(i, { next_plan: e.target.value })} />
+                    </td>
+                  </>
+                )}
               </tr>
             );
           })}

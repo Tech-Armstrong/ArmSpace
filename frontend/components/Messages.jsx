@@ -101,7 +101,7 @@ export function Ask({ text }) {
   );
 }
 
-export function Reply({ reply, todos, time, busy, onAddToNotes, onCopy, onAddMore }) {
+export function Reply({ reply, todos, time, busy, onCopy, onAddMore }) {
   const html = useMemo(() => markdownToHtml(reply), [reply]);
   const isDraft = useMemo(() => looksLikeDraft(reply), [reply]);
   return (
@@ -122,10 +122,6 @@ export function Reply({ reply, todos, time, busy, onAddToNotes, onCopy, onAddMor
         </details>
       )}
       <div className="reply-tools">
-        <button type="button" className="tool" onClick={onAddToNotes}>
-          <Icon name="note" />
-          <span>Add to notes</span>
-        </button>
         <button type="button" className="tool" onClick={onCopy}>
           <Icon name="copy" />
           <span>Copy</span>

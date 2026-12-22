@@ -180,6 +180,20 @@ tracker_data = Table(
     mysql_charset="utf8mb4",
 )
 
+# What an RM changed in their Client Tracker, one row per change (tracker.py compares each save with the one
+# before), so the EOD can include the day's updates: a prospect added or onboarded, a meeting scheduled, a follow-up set.
+tracker_events = Table(
+    "tracker_events", metadata,
+    Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("at", Stamp, nullable=False, default=utcnow),
+    Column("kind", Str(40), nullable=False),
+    Column("client", Str(255)),
+    Column("detail", UText),  # JSON: what changed
+    Index("ix_tracker_events_user_at", "user_id", "at"),
+    mysql_charset="utf8mb4",
+)
+
 # Machine-readable analysis of RM client meetings (schemas/wealth_meeting_v2.json), see meeting_metadata.py.
 # BACKEND ONLY: never shown to advisors, not in the app's API and not reachable by the assistant (db_tools.TABLES).
 meeting_metadata = Table(

@@ -232,5 +232,4 @@ export const api = {
     waitForTurn(sessionId, await post("/api/chat", { session_id: sessionId, message })),
   approve: async (sessionId, decisions) =>
     waitForTurn(sessionId, await post("/api/approve", { session_id: sessionId, decisions })),
-  saveNotes: (sessionId, notes) => post("/api/notes", { session_id: sessionId, ...notes }),
 };

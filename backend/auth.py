@@ -158,7 +158,7 @@ def match_person(login: str, name: str) -> str:
 
 # every table with a user's own rows (children before parents); see delete_profile
 _USER_TABLES = ["notes", "messages", "conversations", "claude_sessions", "claude_projects", "claude_tokens",
-                "daily_summaries", "monthly_summaries", "memories", "leave_days", "tracker_data", "meeting_metadata",
+                "daily_summaries", "monthly_summaries", "memories", "leave_days", "tracker_events", "tracker_data", "meeting_metadata",
                 "work_reports", "devices", "connected_accounts"]
 
 

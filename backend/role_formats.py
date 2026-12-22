@@ -8,6 +8,7 @@ Roles without an entry use the general EOD format in agent.py.
 """
 import html
 import re
+from pathlib import Path
 
 # Back Office EOD: a task log table, one row per task (the team's existing sheet format).
 BACK_OFFICE_COLUMNS = ["Date", "Client", "Requested by", "Category", "Task", "Description", "Start", "End",
@@ -81,39 +82,6 @@ Next Plan of Action, Regards):
   * status: "Completed" or "WIP (Work in Progress)" (or another status from the tool's list), matching the heading
   * next_plan: that task's next step (the matching Next Plan of Action line), or "-"
   Never mention the workbook, the attachment or any times in the email body.""",
-    },
-    "Relationship Manager": {
-        "eod": """EOD format for this user (Relationship Manager) - use this INSTEAD of the general rule of 3-4 lines
-per section; everything else in the general EOD shape stays (greeting, intro line, numbered bold headings,
-Next Plan of Action, Regards):
-- ONE numbered heading per task: a client interaction or piece of work, e.g. "**1. Fund allocation discussion –
-  Completed**", "**2. SIP top-up proposal – In progress**". Work for the same client on the same topic (an email, a
-  meeting and a logged call about it) is ONE task: merge it under one heading.
-- Under EVERY heading write ONE short paragraph of 2-3 sentences (about 30-55 words), so it reads as 2-3 lines in
-  the email. In HTML that is a single <p> right after the heading's <p><strong>…</strong></p>, the sentences one
-  after another in it: never one <p> per sentence, no bullets. Say what was done, the key specifics (funds,
-  products, amounts, decisions) and where it stands.
-- Write the WORK, never the email. Start with the action the user took: "Discussed the fund allocation with the
-  client.", "Shared the SIP top-up proposal with the client.", "Followed up with the client on pending KYC
-  documents.", "Explained the exit load on the debt fund switch." NEVER write "Received an email from the client
-  about…", "Sent an email to…", "Replied to the mail…", "Got a call…", "As per the mail…". A request that came in
-  and that the user is handling is written as the task: "Took up the client's request to restructure the
-  portfolio." Say "the client" (or "a prospect", "the team"), not names.
-- Include only what is worth a manager's attention: client conversations, meetings, reviews, proposals,
-  transactions and follow-ups the user handled, references received, and work the user completed. Leave out mail
-  that only informs (FYI, CC copies, circulars, fund house or AMC mailers, NAV, factsheet or MIS reports) unless the
-  user acted on it, personal calendar blocks and tasks (bills, errands), and anything with nothing the user did.
-- Sources, all in the same format: `work_threads`, `meetings`, `client_tracker` (conversations logged, meetings done,
-  reminders done, references and reviews recorded that day) and `tasks_completed` (Google Tasks completed that day).
-  Every work item in them must be in a heading. A logged conversation's next step or follow-up date and a meeting's
-  next steps go to Next Plan of Action ("Follow up with the client on 22 Dec on the ELSS switch.").""",
-        "notes": """This user is a Relationship Manager (wealth management). Be selective in STEP 1: also mark as NOT WORK
-mail that only informs and asks nothing of the user when the user did not reply or act on it that day (FYI or CC
-copies, internal circulars and announcements, fund house / AMC mailers, NAV, factsheet, MIS or other routine
-reports). A client's or colleague's request the user needs to handle IS work, even without a reply yet.
-In NOTES, write every line as the work itself, starting with the action, e.g. "- Discussed the fund allocation with
-the client: 60% equity, 40% debt" - never "Received an email from the client about the fund allocation" or "Sent a
-mail to the client". Keep the specifics: funds, schemes, amounts, SIPs, decisions, what the client asked for.""",
     },
     "Back Office": {
         "eod": f"""EOD format for this user (Back Office) - use this INSTEAD of the general EOD shape above
@@ -328,9 +296,51 @@ def fix_back_office_summary(body_html: str) -> str:
     return body[:table.start()] + summary + body[table.start():]
 
 
+# ---------- per-role EOD skills ----------
+# A role's EOD can live in a skill file, backend/skills/eod/<role>/SKILL.md (e.g. relationship-manager): plain text
+# anyone can edit. "## Writing the report" is how the report is written (the assistant always gets it for that role);
+# "## Reading each email and meeting" is used when each email thread and meeting is turned into notes. Roles with no
+# skill file use ROLE_FORMATS above.
+SKILLS_DIR = Path(__file__).resolve().parent / "skills" / "eod"
+_REPORT, _READING = "## Writing the report", "## Reading each email and meeting"
+
+
+def _slug(role: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", role.lower()).strip("-")
+
+
+def skill(role: str | None) -> dict | None:
+    """{report, reading} from the role's skill file, or None if it has none. Read each time, so an edit applies to
+    the next EOD without a restart."""
+    if not role:
+        return None
+    path = SKILLS_DIR / _slug(role) / "SKILL.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)  # frontmatter
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)  # notes for whoever edits the file
+    parts = {}
+    for name, head in (("report", _REPORT), ("reading", _READING)):
+        at = text.find(head)
+        if at < 0:
+            continue
+        body = text[at + len(head):]
+        nxt = min((body.find(h) for h in (_REPORT, _READING) if body.find(h) >= 0), default=-1)
+        parts[name] = (body[:nxt] if nxt >= 0 else body).strip()
+    return parts
+
+
 def eod_instructions(role: str | None) -> str:
+    found = skill(role)
+    if found is not None:
+        return found.get("report", "")
     return ROLE_FORMATS.get(role or "", {}).get("eod", "")
 
 
 def notes_instructions(role: str | None) -> str:
+    found = skill(role)
+    if found is not None:
+        return found.get("reading", "")
     return ROLE_FORMATS.get(role or "", {}).get("notes", "")

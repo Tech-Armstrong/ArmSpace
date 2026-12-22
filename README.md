@@ -307,6 +307,13 @@ Only deliverables count in these numbers (not older to-do tasks), so the week, t
 
 **Preview for the team:** with `DASHBOARD_PREVIEW=1` in `backend/.env`, Tech & Automation members see *Preview the CEO dashboard* under the Home cards. It opens the same page with the same data, greeted as the CEO, with *Back to ArmSpace* in place of Sign out; their own role doesn't change. Remove the setting (and restart the backend) to turn it off.
 
+## EOD skills per role
+A role's EOD can be a skill file, `backend/skills/eod/<role>/SKILL.md` (for example `relationship-manager`), plain text anyone can edit. `## Writing the report` is what the assistant follows when it writes that role's EOD (which sources go in, which only when relevant, the shape); `## Reading each email and meeting` is used when each email thread and meeting is turned into notes. The file is read on every EOD, so an edit applies to the next one without a restart. Roles without a skill file use the formats in `backend/role_formats.py`. The Relationship Manager is the first role with one.
+
+**Client Tracker in the RM's EOD.** Besides conversations logged, meetings and reminders done, references and reviews, every save of the tracker is compared with the one before (`tracker.changes`), and the RM's own changes are kept in `tracker_events`: prospects added or onboarded, AUM or SIP changes, stage or priority changes, meetings scheduled, moved or cancelled, follow-ups set or moved. Changes made by the Google Calendar or Google Tasks sync, timestamp-only saves and bulk restores (more than 50 changes at once) are left out. The EOD reads the day's changes with the rest; the RM skill says which always go in, which only when they are business, and which go to Next Plan of Action.
+
+**EOD Report for RMs.** Relationship Managers get the EOD Report workbook like Interns: the same company sheet (`RM_WORK_REPORT_TEMPLATE`, default the Interns' template) or their own upload from the rail. In the approval card they can change only each row's Start and End time; the execution time follows, and status and next plan come from the report (the server ignores other edits from an RM).
+
 ## Client Tracker
 For **Relationship Managers only**, a third workspace (after Meetings and EOD) is the Client Tracker from the standalone `Client-Tracker` project: follow-ups, quarterly reviews, reminders, meetings and references per client. The page is `frontend/public/tracker/index.html` (the standalone page with its runtime changed to save to the server; the dashboard code is unchanged) and opens inside ArmSpace, following its light/dark choice.
 

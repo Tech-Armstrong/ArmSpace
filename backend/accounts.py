@@ -36,6 +36,7 @@ MOVE = {
     "memories": [],
     "leave_days": ["leave_date"],
     "tracker_data": [],
+    "tracker_events": None,
     "meeting_metadata": ["source_meeting_id"],
     "work_reports": [],
 }
