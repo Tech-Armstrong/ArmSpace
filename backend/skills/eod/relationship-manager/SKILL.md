@@ -60,19 +60,20 @@ Shape:
 - Next Plan of Action: logged next steps and follow-up dates, meetings scheduled ahead, follow-ups set, and
   meetings' next steps, each with its date ("Follow up with the client on 22 Dec on the ELSS switch.").
 
-EOD Report rows: the app writes one row per numbered heading into the user's EOD Report workbook (their own upload,
-or the company sheet) and attaches it to the email. When you call send_eod_report, ALWAYS also pass report_date
-(YYYY-MM-DD) and work_rows with exactly ONE row per numbered heading, in the same order:
-- activity: the heading's task without the status, e.g. "SIP top-up proposal"
-- description: that heading's paragraph
-- client: the client the task was for (normal case), or "Internal" for internal work
-- assigned_by: the user's own first name for their own client work, or the colleague who asked for it
-- activity_type: one of the sheet's Activity Types (listed in the send_eod_report tool), e.g. a review is
-  "Portfolio Analysis", a switch or rebalancing is "Portfolio Reallocation"
+Daily Work Report rows: each RM uploads their own running Daily Work Report (Date, Activity List, Client Name,
+Brief Description of Activity, Execution Time Taken, Activity Status, Next plan of action details). The app adds one
+row per numbered heading below the rows already in it and attaches it to the email. When you call send_eod_report, ALWAYS
+also pass report_date (YYYY-MM-DD) and work_rows with exactly ONE row per numbered heading, in the same order:
+- activity: the kind of work in a few words, as RMs write it in the Activity List: "SIP start", "Review",
+  "Additional Lumpsum", "Follow up", "Meeting", "Onboarding", "Redemption", "Switch"
+- description: one short line of what was done and where it stands, e.g. "Coordinated the 50K SIP start; nominee
+  details to be updated", "Review call done; follow up on the daughter's onboarding"
+- client: the client's name (from the email, meeting or Client Tracker), or "Internal" for internal work. The
+  sheet is for the RM's records, so names belong here even though the email body says "the client".
 - weight: the task's share of the working day as a percentage (all rows together about 100), from how much work it
-  was (a long client meeting weighs more than a short follow-up mail). The app lays the working day out from these
-  weights into Start and End times; the user can correct only those times before sending.
-- status: "Completed" or "WIP (Work in Progress)" (or another status from the tool's list), matching the heading
+  was (a long client meeting weighs more than a short follow-up mail). The app lays the day out from these weights
+  into Start and End times and the Execution Time; the user can correct only Start and End before sending.
+- status: "Completed" or "WIP", matching the heading
 - next_plan: that task's next step (the matching Next Plan of Action line), or "-"
 Never mention the workbook, the attachment or any times in the email body.
 

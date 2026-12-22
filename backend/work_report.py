@@ -43,12 +43,14 @@ TEMPLATE = os.getenv("WORK_REPORT_TEMPLATE", "E:/MyDownloads/Daily_Work_Report_2
 # End Time, ...), kept in the repo so the server always has it.
 INTERN_TEMPLATE = os.getenv("INTERN_WORK_REPORT_TEMPLATE",
                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "Intern_EOD_Report.xlsx"))
-# Relationship Managers start from the same EOD Report sheet (Client, Activity Type, Start / End Time, Status, Next
-# Plan) and can upload their own instead.
-RM_TEMPLATE = os.getenv("RM_WORK_REPORT_TEMPLATE", INTERN_TEMPLATE)
+# Relationship Managers have their own Daily Work Report (Date, Activity List, Client Name, Brief Description,
+# Execution Time Taken, Activity Status, Next plan of action), kept in the repo; they can upload their own instead.
+RM_TEMPLATE = os.getenv("RM_WORK_REPORT_TEMPLATE",
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "RM_EOD_Report.xlsx"))
 ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE, "Relationship Manager": RM_TEMPLATE}
 ROLES = tuple(ROLE_TEMPLATES)  # whose EODs always carry their workbook
 TIMES_ONLY = {"Relationship Manager"}  # in the approval card only Start / End change; the rest comes from the report
+DAY_START = 10 * 60  # a sheet without Working Hours: the day starts at 10:00 (for Start / End in the approval card)
 TEMPLATE_FILENAME = "Daily_Work_Report.xlsx"
 MAX_BYTES = 1_500_000  # stored base64 in one database row
 MAX_ROWS = 25  # per EOD
@@ -603,13 +605,23 @@ def rows_from_body(body_html: str) -> list[dict]:
     return clean_rows(rows)
 
 
-def rows_for_report(body_html: str, model_rows) -> list[dict]:
+def rows_for_report(body_html: str, model_rows, sheet_words: bool = False) -> list[dict]:
     """The rows to write: one per heading of the report as it will be sent. The model's own rows (if any) fill in
-    time taken, status and next plan for the heading they match; anything they don't cover comes from the body."""
+    time taken, status and next plan for the heading they match; anything they don't cover comes from the body.
+    sheet_words (RMs, whose sheet has its own short style, e.g. "Review" / "SIP start"): one model row per heading
+    in order, and the row's Activity and Description are the model's, not the email's heading and paragraph."""
     rows = rows_from_body(body_html)
     given = clean_rows(model_rows)
     if not rows:
         return given
+    if sheet_words and len(given) == len(rows):
+        for r, g in zip(rows, given):
+            for k in ("activity", "description", "client", "assigned_by", "activity_type", "start", "end",
+                      "time_taken", "status"):
+                r[k] = g.get(k) or r.get(k, "")
+            r["weight"] = g.get("weight") or r.get("weight")
+            r["next_plan"] = g["next_plan"] if g.get("next_plan") not in ("", "-", None) else r["next_plan"]
+        return rows
     for r in rows:
         match = max(given, key=lambda g: _overlap(g["activity"], r["activity"]) * 3 + _overlap(g["description"], r["description"]),
                     default=None)

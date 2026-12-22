@@ -186,9 +186,11 @@ def _work_rows(user_id: str, args: dict) -> list[dict]:
         return work_report.with_times(_work_rows(user_id, {**args, "final_rows": None}), args["final_rows"])
     if not _uses_work_report(user_id):
         return work_report.clean_rows(args.get("work_rows"))
-    rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"))
+    rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"), sheet_words=times_only)
     doc = work_report.get(user_id) if rows else None
     hours = work_report.working_hours(doc["data"]) if doc and "start" in work_report.describe(doc["data"])["columns"] else None
+    if times_only and not hours:  # RMs set Start / End in the card even when their sheet only has Execution Time
+        hours = (work_report.working_hours(doc["data"]) if doc else None) or (work_report.DAY_START, work_report.WORKING_MINUTES)
     if hours:  # a sheet with Start / End Time (the Interns'): the working day laid out task after task
         return work_report.schedule(rows, *hours)
     return work_report.allocate_times(rows)  # the 8:30 working day split by each task's weight
@@ -341,6 +343,42 @@ def _intern_rows_doc(user_id: str, role: str = "Intern") -> str:
         statuses=" or ".join(f'"{x}"' for x in (lists.get("status") or ["Completed", "WIP (Work in Progress)"])))
 
 
+RM_ROWS_DOC = """
+            work_rows: REQUIRED for this user (Relationship Manager): exactly one row per numbered heading, in order,
+                {{activity, description, client, weight, status, next_plan}}. activity: the kind of work in a few
+                words, as RMs write it in their sheet's Activity List, e.g. "SIP start", "Review", "Additional
+                Lumpsum", "Follow up", "Meeting", "Onboarding", "Redemption". description: a short line of what was
+                done and where it stands, e.g. "Coordinated the 50K SIP start; nominee details to be updated".
+                client: the client's name as in the email, meeting or Client Tracker, or "Internal" for internal
+                work.{extra} status: {statuses}. next_plan: that task's next step (the matching Next Plan of Action
+                line), or "-". weight: that task's share of the day as a percentage (all rows together about 100),
+                judged from how much work it was. The app turns the weights into Start / End times (the user can
+                correct only those before sending) and Execution Time, writes the rows into the user's Daily Work
+                Report workbook and attaches it; never mention it or any times in the body."""
+
+
+def _rm_rows_doc(user_id: str) -> str:
+    """The RM's work_rows contract, with the columns and lists of their own workbook (their upload or the RM sheet)."""
+    import work_report
+
+    cols, lists = set(), {}
+    doc = work_report.get(user_id)
+    if doc:
+        try:
+            cols = set(work_report.describe(doc["data"])["columns"])
+            lists = work_report.dropdown_lists(doc["data"])
+        except ValueError:
+            pass
+    quote = lambda xs: ", ".join(f'"{x}"' for x in xs)
+    extra = ""
+    if "type" in cols:
+        extra += f" activity_type: exactly one of {quote(lists.get('type') or ['Other'])}."
+    if "assigned_by" in cols:
+        extra += " assigned_by: the user's own first name for their own client work, or the colleague who asked."
+    return RM_ROWS_DOC.format(extra=extra, statuses=" or ".join(
+        f'"{x}"' for x in (lists.get("status") or ["Completed", "WIP"])))
+
+
 def eod_tools(user_id: str) -> list:
     @tool(TOOL_NAME)
     def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None,
@@ -382,6 +420,7 @@ def eod_tools(user_id: str) -> list:
         start = doc.find("work_rows:")
         if start != -1:
             role = auth.get_role(user_id)
-            rows_doc = _intern_rows_doc(user_id, role) if role in ("Intern", "Relationship Manager") else TECH_ROWS_DOC
+            rows_doc = (_intern_rows_doc(user_id, role) if role == "Intern" else _rm_rows_doc(user_id)
+                        if role == "Relationship Manager" else TECH_ROWS_DOC)
             send_eod_report.description = doc[:start].rstrip() + rows_doc
     return [send_eod_report, save_my_name]
