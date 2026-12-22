@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { todayIso as istTodayIso } from "@/lib/utils";
 
 /*
- * Workbench (Tech & Automation team): the team's Claude Code projects (folders in each member's ~/.claude/projects).
+ * Workbench (Tech & Automation team): the team's GitHub repos as projects, with each member's Claude Code work on them.
  * Map:     every project as a node. Click a project: it opens to show its description, and the team branch out of it.
  *          Click a person: their Deliverables (in priority order); each one can be marked In progress or Overdue,
  *          and the In progress, Overdue and Completed panels (read-only) list them; ticked ones go to Completed.
@@ -372,7 +372,7 @@ function Empty({ claude }) {
       <p>
         {connected
           ? "Projects appear here after your next Claude Code session ends."
-          : "The Workbench is built from the project folders in each team member’s Claude Code. Connect yours once from Claude Code → Connect in the menu on the left."}
+          : "The Workbench lists the team’s GitHub repos. Connect your Claude Code once from Claude Code → Connect in the menu on the left, so your work shows up on them."}
       </p>
     </div>
   );

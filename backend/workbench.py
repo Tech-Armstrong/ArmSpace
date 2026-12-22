@@ -296,6 +296,25 @@ def board(viewer: str | None = None) -> dict:
 
     for key in choices:  # projects added by hand in the Workbench (no Claude Code work on them yet)
         proj[key]
+    # The projects are the team's GitHub repos (github_repos.py). Claude Code work in a local folder counts towards
+    # the repo it belongs to (its git remote, else the same name); a folder with no repo is not a project of its own.
+    # GitHub never reached: the projects people worked on, as before.
+    import github_repos
+
+    listed = github_repos.repos()
+    on_github = set()
+    if listed is not None:
+        by_repo = {r.lower(): k for k, e in proj.items() for r in e["repos"]}
+        for r in listed:
+            if is_ignored(r["name"]):
+                continue
+            k = by_repo.get(r["full_name"].lower()) or key_of(r["name"])
+            if not k:
+                continue
+            e = proj[k]
+            e["repos"].add(r["full_name"])
+            e.setdefault("github", r)  # newest push first: the repo that names the project
+            on_github.add(k)
     now = db.utcnow()
     names = {t["id"]: t["name"] for t in members}
     out = []
@@ -305,15 +324,22 @@ def board(viewer: str | None = None) -> dict:
         mem = e["members"]
         for m in mem.values():
             m["sessions"] = max(m["sessions"], m["uploaded"])  # version-1 uploaders send no project list
+        gh = e.get("github")
+        if listed is not None and not gh and e["names"]:
+            continue  # a local folder with no GitHub repo
         first = min((m["first"] for m in mem.values() if m["first"]), default=None)
         last = max((m["last"] for m in mem.values() if m["last"]), default=None)
+        if gh:  # GitHub's dates count too: created (start) and last push (activity)
+            pushed, created = _gh_time(gh.get("pushed_at")), _gh_time(gh.get("created_at"))
+            last = max(filter(None, [last, pushed]), default=None)
+            first = first or (_local_date(created) if created else None)
         choice = choices.get(key)
         if choice is not None and choice.hidden_at and (last is None or last <= choice.hidden_at):
             continue  # deleted, and nobody has worked on it since
         status = choice.status if choice and choice.status in STATUSES else (
             "In progress" if last and last >= now - timedelta(days=ACTIVE_DAYS) else "On hold")
-        manual = not e["names"]
-        folder = max(set(e["names"]), key=e["names"].count) if e["names"] else (
+        manual = not e["names"] and not gh
+        folder = gh["name"] if gh else max(set(e["names"]), key=e["names"].count) if e["names"] else (
             choice.display_name if choice and choice.display_name else key)
         agenda = _by_member(choice.agenda if choice else None)
         shared = _named(_shared(choice.deliverables if choice else None), names)
@@ -330,7 +356,9 @@ def board(viewer: str | None = None) -> dict:
             "sessions": sum(m["sessions"] for m in mem.values()),
             "status": status,
             "status_set": bool(choice and choice.status),
-            "description": (choice.description if choice and choice.description else None) or e["desc"] or "",
+            "description": (choice.description if choice and choice.description else None) or e["desc"]
+                           or (gh or {}).get("description") or "",
+            "github_url": (gh or {}).get("url"),
             "description_set": bool(choice and choice.description),
             "manual": manual,
             "architecture": architecture.load(choice.architecture if choice else None),
@@ -398,6 +426,14 @@ def _dump_shared(items: list[dict]) -> str:
 def _credited(item: dict) -> str | None:
     """Whose deliverable it counts as in the per-person views: who ticked it, else who it is for."""
     return item.get("done_by") if item.get("done") else item.get("owner")
+
+
+def _gh_time(raw) -> datetime | None:
+    """GitHub's '2026-12-21T15:30:00Z' as the naive UTC the database uses."""
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone(timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
 
 
 def _fill_commit_notes(projects: list[dict]) -> None:
