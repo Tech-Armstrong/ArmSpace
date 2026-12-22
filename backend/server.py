@@ -578,7 +578,7 @@ async def save_tracker(body: TrackerIn, request: Request):
 
 @app.get("/api/tracker/calendar")
 async def tracker_calendar(request: Request, refresh: bool = False):
-    """RM only: their Google Calendar (meetings and reminders) and open Google Tasks for today and the next 30 days,
+    """RM only: their Google Calendar (meetings and reminders) for today and the next 30 days,
     shown in the Client Tracker's Meetings and Follow-ups & reminders."""
     user_id = await _rm_user(request, "The Client Tracker")
     return await run_in_threadpool(upcoming.tracker_calendar, user_id, refresh)

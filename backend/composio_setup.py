@@ -15,7 +15,7 @@ ALWAYS_OPTIONAL = {"granola_mcp"}
 # Apps the server calls itself (Meetings tab, Upcoming, Client Tracker), only through the connection the user
 # confirmed with the web sign-in (auth.verified_accounts). Any other connection under the same id is shown as not
 # connected, so the rail offers "Connect" instead of claiming an app the Meetings tab then refuses.
-CONFIRMED_ONLY = {"granola_mcp", "googlecalendar", "googletasks"}
+CONFIRMED_ONLY = {"granola_mcp", "googlecalendar"}
 
 
 def _slugs(value: str) -> list[str]:
@@ -35,10 +35,12 @@ OPTIONAL_TOOLKITS = [t for t in _slugs(os.getenv("COMPOSIO_OPTIONAL_TOOLKITS", "
                      + [t for t in _required if t in ALWAYS_OPTIONAL] if t not in TOOLKITS]
 OPTIONAL_TOOLKITS = list(dict.fromkeys(OPTIONAL_TOOLKITS))
 # Optional apps offered to one role only (connect them under "Connected apps"); nobody else gets their tools.
-# .env: COMPOSIO_RM_TOOLKITS=googlecalendar,googletasks (comma separated; empty turns it off).
+# .env: COMPOSIO_RM_TOOLKITS=googlecalendar (comma separated; empty turns it off). Google Tasks is no longer used:
+# it is left out even when the .env still names it.
+DROPPED = {"googletasks"}
 ROLE_TOOLKITS = {
-    "Relationship Manager": [t for t in _slugs(os.getenv("COMPOSIO_RM_TOOLKITS", "googlecalendar,googletasks"))
-                             if t not in TOOLKITS + OPTIONAL_TOOLKITS],
+    "Relationship Manager": [t for t in _slugs(os.getenv("COMPOSIO_RM_TOOLKITS", "googlecalendar"))
+                             if t not in TOOLKITS + OPTIONAL_TOOLKITS and t not in DROPPED],
 }
 # Every app anyone may have (what a connect request may name; each user is still limited to user_toolkits()).
 ALL_TOOLKITS = list(dict.fromkeys(TOOLKITS + OPTIONAL_TOOLKITS + [t for ts in ROLE_TOOLKITS.values() for t in ts]))

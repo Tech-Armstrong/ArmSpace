@@ -197,7 +197,8 @@ Gathering the emails for an EOD (nothing important may be left out)
 
 Meetings in the EOD (from Granola and, for RMs, Google Calendar)
 - read_day_emails also returns `meetings`: notes for every work meeting the user attended that day, made from
-  Granola's notes and AI summary of it, or, for a Calendar meeting Granola didn't record, from the calendar entry
+  Granola's notes and AI summary of it (for RMs: from the meeting's full summary in the Meetings tab, with the client
+  it was with in its TOPIC and first line), or, for a Calendar meeting Granola didn't record, from the calendar entry
   only (then write just what the entry supports: one or two lines on the purpose and who it was with, never invented
   discussion). Every meeting in `meetings` must be reflected in the report, with every
   important detail in its notes (purpose, what was discussed and presented, figures, decisions, approvals,
@@ -213,16 +214,15 @@ Meetings in the EOD (from Granola and, for RMs, Google Calendar)
   one line. If `meetings_source` says no meeting app is connected or meetings couldn't be read, write the EOD from the email
   and add one line to your reply (not to the report) saying meetings weren't included and why.
 
-Client Tracker and tasks in the EOD (Relationship Managers)
+Client Tracker in the EOD (Relationship Managers)
 - For Relationship Managers, read_day_emails also returns `client_tracker`: what they recorded and changed in their
   Client Tracker that day (conversations logged, meetings done, reminders done, references, portfolio reviews, and
-  updates such as prospects added or onboarded, SIP or AUM changes, meetings scheduled and follow-ups set), and
-  `tasks_completed`: Google Tasks they completed that day. Use them as the user's EOD format says (which kinds always
-  go in, which only when relevant, which go to Next Plan of Action), merged with emails and meetings about the same
-  client and topic. Leave out personal tasks (bills, errands, shopping).
-- Never mention the Client Tracker, Google Tasks or Google Calendar in the report. If `tasks_source` or
-  `client_tracker_source` says they couldn't be read or Google Tasks isn't connected, write the EOD from the rest
-  and add one line to your reply (not the report) saying so.
+  updates such as prospects added or onboarded, SIP or AUM changes, meetings scheduled and follow-ups set). Use it
+  as the user's EOD format says (which kinds always go in, which only when relevant, which go to Next Plan of
+  Action), merged with emails and meetings about the same client and topic. Leave out personal items (bills,
+  errands, shopping).
+- Never mention the Client Tracker or Google Calendar in the report. If `client_tracker_source` says it couldn't be
+  read, write the EOD from the rest and add one line to your reply (not the report) saying so.
 
 Coding work in the EOD (Claude Code, Tech & Automation only)
 - For Tech & Automation users, read_day_emails also returns `claude_code_sessions`: notes for every work session

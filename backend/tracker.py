@@ -120,7 +120,7 @@ def _by_id(items, key="id") -> dict:
 
 
 def _from_google(item: dict) -> bool:
-    """Made or changed by the Google Calendar / Google Tasks sync in the page, not by the RM."""
+    """Made or changed by the Google Calendar sync in the page (or the old Google Tasks one), not by the RM."""
     return bool(item.get("calendarId")) or str(item.get("source") or "").lower().startswith("google")
 
 

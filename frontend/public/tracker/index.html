@@ -726,7 +726,7 @@ dash.calc('openReminders', {
     const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
     const daysTo = (s) => Math.round((new Date(String(s).slice(0, 10) + 'T00:00:00Z') - today) / 864e5);
     const tasks = reminders
-      .filter((r) => r.date && (r.status || 'Open') === 'Open')
+      .filter((r) => r.date && (r.status || 'Open') === 'Open' && r.source !== 'Google Task')  // Google Tasks is no longer used
       .map((r) => ({ id: r.id, kind: 'Reminder', client: r.client, date: r.date, task: r.task || '', days: daysTo(r.date) }));
     const follows = book
       .filter((b) => b.nextFollow && b.lastConnect)
@@ -737,6 +737,25 @@ dash.calc('openReminders', {
       .map((r) => ({ ...r, when: r.days < 0 ? 'Overdue' : r.days <= 30 ? 'Due soon' : 'Upcoming' }))
       .filter((r) => r.days <= 30)
       .sort((a, b) => a.date.localeCompare(b.date));
+  },
+});
+
+dash.calc('calendarItems', {
+  title: 'Follow-ups, reminders and meetings by date',
+  description: 'Every open reminder, next follow-up and scheduled meeting at any date, not only the next 30 days: the calendar view of Follow-ups & reminders.',
+  inputs: ['reminders', 'book', 'upcoming'],
+  fn: (reminders, book, upcoming) => {
+    const tasks = reminders
+      .filter((r) => r.date && (r.status || 'Open') === 'Open' && r.source !== 'Google Task')
+      .map((r) => ({ id: r.id, kind: 'Reminder', client: r.client, date: String(r.date).slice(0, 10), time: '', task: r.task || '' }));
+    const follows = book
+      .filter((b) => b.nextFollow && b.lastConnect)
+      .map((b) => ({ id: 'fu-' + b.client, kind: 'Follow-up', client: b.client, date: String(b.nextFollow).slice(0, 10), time: '',
+        task: 'Follow-up call' + (b.nextStep ? ': ' + b.nextStep : '') + (b.lastDiscussion ? '\nLast discussion: ' + b.lastDiscussion : '') }));
+    const meets = upcoming
+      .map((m) => ({ id: m.id, kind: 'Meeting', client: m.client, date: String(m.date).slice(0, 10), time: m.time || '',
+        task: [m.type, m.mode].filter(Boolean).join(', ') + (m.agenda ? (m.type || m.mode ? ': ' : '') + m.agenda : '') }));
+    return tasks.concat(follows, meets).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   },
 });
 

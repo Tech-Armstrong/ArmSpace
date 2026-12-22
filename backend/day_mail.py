@@ -295,6 +295,35 @@ def _meeting_detail(user_id: str, m: dict) -> str:
     return m.get("text") or ""
 
 
+def _rm_summary(user_id: str, m: dict) -> str:
+    """For a Relationship Manager: the meeting's summary as the Meetings tab has it (the saved client-meeting notes,
+    or made now from the full transcript and saved), headed by the client it was with. "" when there is none yet
+    (Granola has no transcript): the caller then uses Granola's own notes."""
+    import meeting_notes
+
+    r = meeting_notes.notes_for(user_id, {"granola_id": m["granola_id"], "title": m["title"], "start": m["start"],
+                                          "end": m.get("end"), "people": m.get("people")})
+    md = (r.get("markdown") or "").strip()
+    if not md:
+        return ""
+    meeting = r.get("meeting") or {}
+    c = meeting.get("client")
+    lines = [f"Client: {c['name']}" + (f" ({c['status']})" if c.get("status") else "") if c
+             else "Client: none identified (an internal or non-client meeting)"]
+    if meeting.get("people"):
+        lines.append("Attendees: " + ", ".join(meeting["people"][:12]))
+    return "\n".join(lines) + "\n\nMeeting summary (made from the full transcript):\n" + md[:MAX_MEETING_CHARS]
+
+
+RM_SUMMARY_RULE = """
+
+This meeting comes with its summary and the client it was with (the "Client:" line). If there is a client: TOPIC
+starts with the client's name and the kind of meeting (e.g. "Ramesh Gupta - portfolio review"), and the first NOTES
+line names the client and whether they are a client or a prospect. Then the key points of the summary: what was
+discussed, recommendations, decisions, amounts, funds and products, and the client's concerns. NEXT STEPS: the
+user's commitments and the client's, with dates."""
+
+
 def _calendar_detail(m: dict) -> str:
     """A Google Calendar event with no Granola notes: what the calendar entry itself says, plus what the RM put on
     it in the Client Tracker (client, type, agenda), if they did."""
@@ -326,12 +355,13 @@ entry says nothing more than the title, one or two lines are enough. NEXT STEPS:
 
 
 def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str, role_notes: str,
-                      tracked: dict | None = None) -> dict:
+                      tracked: dict | None = None, rm: bool = False) -> dict:
     """The user's meetings between lo and hi, each turned into EOD notes like an email conversation: Granola's
     meetings (notes and AI summary), plus, for users with Google Calendar (RMs), the calendar's meetings that
     Granola didn't record and that have already ended: ones with other people, a video link or a meeting-like
     title, or that the RM keeps in the Client Tracker (`tracked`: calendarId -> tracker meeting). A meeting the RM
-    cancelled in the tracker is left out. `calendar_ids` in the answer: the calendar meetings included."""
+    cancelled in the tracker is left out. `calendar_ids` in the answer: the calendar meetings included.
+    For an RM (`rm`), a Granola meeting is read from its summary and client (`_rm_summary`), not Granola's notes."""
     from datetime import timedelta
 
     from upcoming import _is_meeting, _now, _same, calendar_list, granola_list, has_calendar
@@ -377,11 +407,20 @@ def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str,
         last_err = None
         for _ in range(2):
             try:
-                detail = _calendar_detail(m) if m.get("calendar_only") else _meeting_detail(user_id, m)
+                detail, rule = "", ""
+                if m.get("calendar_only"):
+                    detail, rule = _calendar_detail(m), CALENDAR_ONLY_RULE
+                elif rm and m.get("granola_id"):
+                    try:
+                        detail = _rm_summary(user_id, m)
+                        rule = RM_SUMMARY_RULE if detail else ""
+                    except Exception as e:  # noqa: BLE001 - Granola's own notes still work
+                        print(f"EOD meeting summary for {m['granola_id']} failed: {type(e).__name__}: {e}")
+                if not detail:
+                    detail = _meeting_detail(user_id, m) if not m.get("calendar_only") else ""
                 if not detail.strip():
                     return {"title": m["title"], "time": when, "notes": "CLASS: NOT WORK - no notes in Granola"}
-                prompt = (MEETING_NOTES_PROMPT.format(user=user_id, day=label)
-                          + (CALENDAR_ONLY_RULE if m.get("calendar_only") else "") + role_notes)
+                prompt = MEETING_NOTES_PROMPT.format(user=user_id, day=label) + rule + role_notes
                 text = f"Meeting: {m['title']}\nTime: {when} (IST)\n\n{detail}"
                 return {"title": m["title"], "time": when,
                         "notes": llm.invoke([SystemMessage(prompt), HumanMessage(text)]).text.strip()}
@@ -419,7 +458,7 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
     import claude_code
 
     with_claude = role == claude_code.ROLE  # Tech & Automation: their Claude Code sessions are part of the day
-    rm = role == RM_ROLE  # Relationship Managers: their Client Tracker and Google Tasks are part of the day
+    rm = role == RM_ROLE  # Relationship Managers: their Client Tracker is part of the day
     first, last = lo.date().isoformat(), (hi - timedelta(seconds=1)).date().isoformat()
     tracker_day, tracker_problem = {"items": [], "calendar": {}}, None
     if rm:
@@ -456,17 +495,9 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
                 last_err = e
         return {"thread_id": tid, "error": str(last_err)}
 
-    tasks_done, tasks_problem = None, None
-    if rm:
-        try:
-            from upcoming import tasks_completed
-            tasks_done = tasks_completed(user_id, lo, hi)
-        except Exception as e:  # noqa: BLE001
-            tasks_problem = f"{e}"[:200]
-
     with ThreadPoolExecutor(max_workers=2) as side:  # meetings (and Claude Code), read while the email is read
         meetings_job = side.submit(read_day_meetings, user_id, llm, lo, hi, rng["label"], role_notes,
-                                   tracker_day["calendar"])
+                                   tracker_day["calendar"], rm)
         claude_job = side.submit(claude_code.read_day_sessions, user_id, llm, lo, hi, rng["label"], role_notes) \
             if with_claude else None
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
@@ -513,7 +544,7 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
             if meetings["status"] == "not_connected" else
             f"Meetings couldn't be read ({meetings['status']}): meetings not included"),
     }
-    if rm:  # Relationship Managers: the Client Tracker and Google Tasks
+    if rm:  # Relationship Managers: the Client Tracker
         joined = set(meetings.get("calendar_ids") or [])  # tracker meetings already in `meetings` (same calendar entry)
         out["client_tracker"] = [i for i in tracker_day["items"]
                                  if not (i["kind"] == "meeting done" and i.get("calendar_id") in joined)]
@@ -521,12 +552,7 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
             i.pop("calendar_id", None)
         out["client_tracker_source"] = (f"Client Tracker couldn't be read ({tracker_problem})" if tracker_problem
                                         else "Client Tracker")
-        out["tasks_completed"] = tasks_done or []
-        out["tasks_source"] = (f"Google Tasks couldn't be read ({tasks_problem})" if tasks_problem else
-                               "Google Tasks isn't connected: completed tasks not included" if tasks_done is None
-                               else "Google Tasks")
-        out["coverage"] += (f" Read {len(out['client_tracker'])} Client Tracker entries"
-                            + (f" and {len(tasks_done)} completed Google Tasks." if tasks_done is not None else "."))
+        out["coverage"] += f" Read {len(out['client_tracker'])} Client Tracker entries."
     if claude:  # Tech & Automation only: the day's Claude Code sessions, as notes in the same shape
         last = claude.get("last_upload_at")
         out |= {
@@ -562,8 +588,8 @@ def day_mail_tools(user_id: str, llm) -> list:
         report too. `meetings_source` says whether Granola could be read.
 
         For Relationship Managers it also returns `client_tracker` (conversations logged, meetings done, reminders
-        done, references and reviews recorded in their Client Tracker that day) and `tasks_completed` (Google Tasks
-        they completed that day): every one of them must be in the report too.
+        done, references and reviews recorded in their Client Tracker that day): every one of them must be in the
+        report too.
 
         For Tech & Automation users it also reads the day's Claude Code sessions: `claude_code_sessions` has notes
         per work session in the same shape, and every one of them must be in the report too. `claude_code_source`

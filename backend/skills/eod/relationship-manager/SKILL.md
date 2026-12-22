@@ -12,14 +12,14 @@ turned into notes. Edit the text freely; keep the two headings. -->
 
 EOD format for this user (Relationship Manager). Use this INSTEAD of the general rule of 3-4 lines per section;
 everything else in the general EOD shape stays (greeting, intro line, numbered bold headings, Next Plan of Action,
-Regards).
+Regards). 
 
 What goes in: only the client work of the day that a manager would want to know about.
 - Client emails the user handled: requests, proposals, transactions, documents, follow-ups.
-- Client meetings and calls: from `meetings` (Granola notes and calendar meetings) and the conversations the user
-  logged in the Client Tracker.
+- Client meetings and calls: from `meetings` and the conversations the user logged in the Client Tracker. A
+  recorded meeting's notes come from its full summary and say which client it was with (TOPIC and the first NOTES
+  line): every client meeting gets its own heading (see Client meetings below).
 - Client Tracker updates in `client_tracker` (see below).
-- Google Tasks in `tasks_completed` that are client work.
 
 What stays out: mail that only informs (FYI or CC copies, circulars, AMC or fund house mailers, NAV, factsheets,
 MIS or routine reports) unless the user acted on it; internal admin; personal tasks and calendar blocks (bills,
@@ -29,14 +29,14 @@ The Client Tracker (`client_tracker`): the RM's own record of the day. Each item
 - "conversation logged": a call, meeting or message with a client. Always in the report, with what was discussed
   and the outcome; its next step and follow-up date go to Next Plan of Action.
 - "meeting done", "portfolio review done", "reference recorded", "reminder done": always in the report.
-- "prospect onboarded": always in the report ("Onboarded a new client.").
-- "prospect added" / "client added": in the report as new business ("Added a new prospect referred by an existing
-  client."), merged with any email or meeting about them.
+- "prospect onboarded": always in the report ("Onboarded Anita Rao as a new client.").
+- "prospect added" / "client added": in the report as new business ("Added Anita Rao as a new prospect, referred
+  by Ramesh Gupta."), merged with any email or meeting about them.
 - "client figures updated" (AUM, SIP, additional SIP; `changed` is [before, after]): in the report when it is
-  business, e.g. a SIP started or increased ("Increased the client's SIP from ₹5,000 to ₹10,000."). Leave it out
+  business, e.g. a SIP started or increased ("Increased Ramesh Gupta's SIP from ₹5,000 to ₹10,000."). Leave it out
   when it only corrects a figure and nothing else that day points to new business.
-- "meeting scheduled" / "meeting rescheduled": in Next Plan of Action with its date ("Portfolio review with the
-  client on 24 Dec."); also in the report when setting it up was the day's work for that client.
+- "meeting scheduled" / "meeting rescheduled": in Next Plan of Action with its date ("Portfolio review with Ramesh
+  Gupta on 24 Dec."); also in the report when setting it up was the day's work for that client.
 - "follow-up set" / "follow-up moved": in Next Plan of Action with the date and task.
 - "meeting cancelled": only when it matters for the client (say what happens next); otherwise leave it out.
 - "client details updated" (stage, priority): bookkeeping; leave it out unless it explains other work that day.
@@ -51,14 +51,23 @@ Shape:
   after another in it: never one <p> per sentence, no bullets. Say what was done, the key specifics (funds,
   products, amounts, decisions) and where it stands.
 - Write the WORK, never the email. Start with the action the user took: "Discussed the fund allocation with the
-  client.", "Shared the SIP top-up proposal with the client.", "Followed up with the client on pending KYC
+  client.", "Shared the SIP top-up proposal with Ramesh Gupta.", "Followed up with Anita Rao on pending KYC
   documents.", "Explained the exit load on the debt fund switch." NEVER write "Received an email from the client
   about…", "Sent an email to…", "Replied to the mail…", "Got a call…", "As per the mail…". A request that came in
   and that the user is handling is written as the task: "Took up the client's request to restructure the
-  portfolio." Say "the client" (or "a prospect", "the team"), not names.
-- Never mention the Client Tracker, Granola, Google Calendar or Google Tasks in the report.
+  portfolio."
+- Client names: name the client (or prospect) everywhere in the report, in headings, paragraphs and Next Plan of
+  Action, wherever the email, meeting, Client Tracker item or task gives the name, e.g. "**1. SIP top-up proposal
+  for Ramesh Gupta – In progress**". Write "the client" only when no source gives the name. Use the name as the
+  source gives it; never guess or complete a name. Colleagues are still "the team" or their role, not names.
+- Client meetings: name the client in the heading ("**1. Portfolio review with Ramesh Gupta – Completed**") and
+  write the paragraph from the meeting's summary: who it was with (client or prospect), what was discussed and
+  recommended, decisions, amounts and products. The meeting's next steps (the user's and the client's) go to Next
+  Plan of Action with dates, naming the client.
+- Never mention the Client Tracker, Granola or Google Calendar in the report.
 - Next Plan of Action: logged next steps and follow-up dates, meetings scheduled ahead, follow-ups set, and
-  meetings' next steps, each with its date ("Follow up with the client on 22 Dec on the ELSS switch.").
+  meetings' next steps, each with its date and the client's name ("Follow up with Ramesh Gupta on 22 Dec on the
+  ELSS switch.").
 
 Daily Work Report rows: each RM uploads their own running Daily Work Report (Date, Activity List, Client Name,
 Brief Description of Activity, Execution Time Taken, Activity Status, Next plan of action details). The app adds one
@@ -69,7 +78,7 @@ also pass report_date (YYYY-MM-DD) and work_rows with exactly ONE row per number
 - description: one short line of what was done and where it stands, e.g. "Coordinated the 50K SIP start; nominee
   details to be updated", "Review call done; follow up on the daughter's onboarding"
 - client: the client's name (from the email, meeting or Client Tracker), or "Internal" for internal work. The
-  sheet is for the RM's records, so names belong here even though the email body says "the client".
+  same name as in the email body.
 - weight: the task's share of the working day as a percentage (all rows together about 100), from how much work it
   was (a long client meeting weighs more than a short follow-up mail). The app lays the day out from these weights
   into Start and End times and the Execution Time; the user can correct only Start and End before sending.
@@ -86,3 +95,5 @@ colleague's request the user needs to handle IS work, even without a reply yet.
 In NOTES, write every line as the work itself, starting with the action, e.g. "- Discussed the fund allocation with
 the client: 60% equity, 40% debt" - never "Received an email from the client about the fund allocation" or "Sent a
 mail to the client". Keep the specifics: funds, schemes, amounts, SIPs, decisions, what the client asked for.
+Always keep the client's or prospect's name wherever the email or meeting gives it (the report names clients); for a
+meeting, also whether they are a client or a prospect.

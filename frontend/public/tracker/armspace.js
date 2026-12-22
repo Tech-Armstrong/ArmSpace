@@ -154,12 +154,12 @@
 })();
 
 // ---------------------------------------------------------------------------------------------------------------
-// Google Calendar and Google Tasks (Relationship Managers' role apps, connected under "Connected apps" in ArmSpace).
-// GET /api/tracker/calendar sorts them: calendar entries with people, a video link or a meeting-like title are
-// meetings; other calendar entries and open tasks are reminders. Each load adds the new ones to the tracker by
-// itself (a tracker meeting with calendarId, a tracker reminder with googleId), matched to a client where the name
-// fits, and keeps them in step: moved in Calendar -> moved here; gone from Calendar -> Cancelled; a task completed
-// in Google -> Done. What the RM changes here (client, type, agenda, status) is never overwritten.
+// Google Calendar (Relationship Managers' role app, connected under "Connected apps" in ArmSpace).
+// GET /api/tracker/calendar sorts it: calendar entries with people, a video link or a meeting-like title are
+// meetings; other calendar entries are reminders. Each load adds the new ones to the tracker by itself (a tracker
+// meeting with calendarId, a tracker reminder with googleId), matched to a client where the name fits, and keeps
+// them in step: moved in Calendar -> moved here; gone from Calendar -> Cancelled. What the RM changes here (client,
+// type, agenda, status) is never overwritten. (Google Tasks is no longer used: reminders it made are hidden.)
 // ---------------------------------------------------------------------------------------------------------------
 (function () {
   if (!window.dash) return;
@@ -191,9 +191,9 @@
     var db = res[0], base = 'data/users/' + (await res[1].id()) + '/advisor/';
     var now = istNow(), today = iso(now);
     var end = new Date(now); end.setDate(end.getDate() + 30);
-    var horizon = iso(end);  // what the feed covers: today .. +30 days (tasks: overdue too)
+    var horizon = iso(end);  // what the feed covers: today .. +30 days
     var stamp = new Date().toISOString();
-    var cal = d.calendar || {}, tk = d.tasks || {};
+    var cal = d.calendar || {};
 
     if (cal.connected && !cal.error) {
       var meetings = (dash.data('meetings').data || []).slice();
@@ -223,14 +223,13 @@
 
     var gone = {};  // which sources answered, so a missing entry really means it's gone
     if (cal.connected && !cal.error) gone.Calendar = true;
-    if (tk.connected && !tk.error) gone['Google Task'] = true;
     var reminders = (dash.data('reminders').data || []).slice();
     var byG = {};
     reminders.forEach(function (r) { if (r.googleId) byG[r.googleId] = r; });
     var have = {};
     for (var r of d.reminders || []) {
-      var src = r.source === 'task' ? 'Google Task' : 'Calendar';
-      if (!gone[src]) continue;
+      var src = 'Calendar';
+      if (r.source !== 'calendar' || !gone[src]) continue;
       have[r.id] = true;
       var mine = byG[r.id];
       var task = r.title + (r.time ? ' (' + r.time + ')' : '');
@@ -244,8 +243,8 @@
     for (var gid in byG) {
       var y = byG[gid];
       if (have[gid] || (y.status || 'Open') !== 'Open' || !gone[y.source]) continue;
-      // a task gone from the open list was completed (or deleted); a calendar entry only counts as gone while upcoming
-      if (y.source === 'Google Task' || (y.date >= today && y.date <= horizon))
+      // a calendar entry only counts as gone while upcoming
+      if (y.date >= today && y.date <= horizon)
         await db.doc(base + 'reminders/' + y.id).update({ status: 'Done', closedAt: stamp, note: 'Done or removed in Google' });
     }
   };
@@ -448,9 +447,8 @@
     var G = window.ASgoogle, gnote = '';
     if (G && G.status === 'ok' && G.data) {
       var cal = G.data.calendar || {};
-      if (!cal.connected) gnote = 'Connect Google Calendar in ArmSpace (Meetings or EOD → Connected apps) to see your calendar meetings here.';
-      else if (cal.error) gnote = cal.error;
-    } else if (G && G.status === 'error') gnote = 'Couldn’t read Google Calendar. It will try again when you come back to this tab.';
+      if (cal.error) gnote = cal.error;
+    }
     groups.upcoming.sort(function (a, b) { return key(a).localeCompare(key(b)); });
     groups.done.sort(function (a, b) { return key(b).localeCompare(key(a)); });
     groups.cancelled.sort(function (a, b) { return key(b).localeCompare(key(a)); });
@@ -966,6 +964,27 @@
   typeSel.innerHTML = '<option value="all">All types</option><option value="call">Follow-up calls</option><option value="reminder">Reminders</option>';
   typeSel.addEventListener('change', function () { type = typeSel.value; dash.draw('reminders'); });
   head.append(title);   // (type filter dropped: rows say "Reminder" where it matters)
+  // List / Calendar: the calendar shows every open follow-up, reminder and scheduled meeting by date, at any date
+  var VIEW_KEY = 'tracker-reminders-view';
+  var mode = 'list';
+  try { if (localStorage.getItem(VIEW_KEY) === 'calendar') mode = 'calendar'; } catch (e) { /* private mode */ }
+  var viewSeg = el('div', 'wq-view');
+  viewSeg.setAttribute('role', 'tablist');
+  viewSeg.setAttribute('aria-label', 'View');
+  [['list', 'List'], ['calendar', 'Calendar']].forEach(function (v) {
+    var b = el('button', 'wq-view-btn', v[1]);
+    b.type = 'button'; b.dataset.view = v[0]; b.setAttribute('role', 'tab');
+    b.addEventListener('click', function () {
+      if (mode === v[0]) return;
+      mode = v[0];
+      try { localStorage.setItem(VIEW_KEY, mode); } catch (e) { /* private mode */ }
+      dash.draw('reminders');
+    });
+    viewSeg.append(b);
+  });
+  head.append(viewSeg);
+  var calMonth = null;   // {y, m} shown; null = this month
+  var calDay = null;     // the picked day (YYYY-MM-DD), or null for the whole month
   var LIMIT = 8, expanded = false;
   var tabs = el('div', 'wq-tabs');
   tabs.setAttribute('role', 'tablist');
@@ -999,19 +1018,167 @@
     return days < 0 ? 'Overdue' : days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days <= 7 ? 'Later this week' : 'Next 30 days';
   }
 
+  // one row: due, client, task, action (the calendar's agenda uses the same rows; t: call / reminder / meeting)
+  function row(r) {
+    var li = el('li', 'wq-row' + (r.days < 0 ? ' is-overdue' : ''));
+    var due = el('div', 'wq-due');
+    due.append(el('span', 'wq-rel', relLabel(r.days) + (r.time ? ' · ' + r.time : '')));
+    due.title = dateLabel(r.date);
+    var who = el('button', 'wq-client', r.client || '—');
+    who.type = 'button';
+    who.title = 'Open client';
+    if (r.client) who.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
+    else who.disabled = true;
+    var lines = String(r.task || '').split('\n');
+    var task = el('div', 'wq-task');
+    var first = lines[0].replace(/^Follow-up call:?\s*/, '') || (r.t === 'call' ? 'Follow-up call' : r.t === 'meeting' ? 'Meeting' : '');
+    if (r.t === 'reminder') task.append(el('span', 'wq-tag', 'Reminder'));
+    if (r.t === 'meeting') task.append(el('span', 'wq-tag is-meeting', 'Meeting'));
+    task.append(el('span', 'wq-task-main', first));
+    var rest = lines.slice(1).join(' ').replace(/^Last discussion:\s*/, '');
+    task.title = (first + (rest ? '\nLast discussion: ' + rest : '')).trim();
+    var kind = el('span', 'wq-kind', r.t === 'call' ? 'Follow-up' : 'Reminder');
+    var act = el('button', 'wq-act', r.t === 'call' ? 'Log call' : r.t === 'meeting' ? 'Open client' : 'Mark done');
+    act.type = 'button';
+    if (r.t === 'meeting') {
+      if (r.client) act.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
+      else act.hidden = true;
+    } else if (r.t === 'call') {
+      act.addEventListener('click', function () {
+        window.ADVselect && window.ADVselect(r.client, true);
+        setTimeout(function () { var f = document.querySelector('#f-disc'); if (f) f.focus(); }, 350);
+      });
+    } else {
+      act.addEventListener('click', async function () {
+        act.disabled = true; act.textContent = 'Saving…';
+        try {
+          var c = await Promise.all([claude.use('db'), claude.use('user')]);
+          await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/reminders/' + r.id).update({ status: 'Done', closedAt: new Date().toISOString() });
+        } catch (err) { act.disabled = false; act.textContent = 'Retry'; }
+      });
+    }
+    li.append(due, who, task, act);
+    return li;
+  }
+
+  // ---- calendar view ------------------------------------------------------------------------------------------------
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function isoOf(d) { return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0'); }
+  function todayIso() { var n = istNow(); return isoOf(new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()))); }
+  function daysFrom(today, iso) { return Math.round((new Date(iso + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 864e5); }
+  function tOf(kind) { return kind === 'Follow-up' ? 'call' : kind === 'Meeting' ? 'meeting' : 'reminder'; }
+
+  function drawCalendar(ul) {
+    var res = dash.data('calendarItems');
+    if (res.status !== 'ok' || !res.data) { ul.append(el('li', 'wq-empty', res.status === 'error' ? 'Couldn’t load the calendar.' : 'Loading…')); return; }
+    var today = todayIso();
+    var items = res.data.map(function (r) { return Object.assign({}, r, { t: tOf(r.kind), days: daysFrom(today, r.date) }); });
+    var byDay = {};
+    items.forEach(function (r) { (byDay[r.date] = byDay[r.date] || []).push(r); });
+    var tasks = items.filter(function (r) { return r.t !== 'meeting'; }).length;
+    card.querySelector('.wq-total').textContent = tasks + ' open' + (items.length > tasks ? ' · ' + (items.length - tasks) + (items.length - tasks === 1 ? ' meeting' : ' meetings') : '');
+    if (!calMonth) calMonth = { y: +today.slice(0, 4), m: +today.slice(5, 7) - 1 };
+    var y = calMonth.y, m = calMonth.m;
+
+    var box = el('li', 'cal');
+    // month navigation
+    var nav = el('div', 'cal-nav');
+    function go(step) {
+      var d = new Date(Date.UTC(y, m + step, 1));
+      calMonth = { y: d.getUTCFullYear(), m: d.getUTCMonth() }; calDay = null; dash.draw('reminders');
+    }
+    var prev = el('button', 'cal-arrow', '‹'); prev.type = 'button'; prev.setAttribute('aria-label', 'Previous month');
+    prev.addEventListener('click', function () { go(-1); });
+    var next = el('button', 'cal-arrow', '›'); next.type = 'button'; next.setAttribute('aria-label', 'Next month');
+    next.addEventListener('click', function () { go(1); });
+    var now = el('button', 'cal-today', 'Today'); now.type = 'button';
+    now.addEventListener('click', function () { calMonth = null; calDay = today; dash.draw('reminders'); });
+    var legend = el('div', 'cal-legend');
+    [['call', 'Follow-up'], ['reminder', 'Reminder'], ['meeting', 'Meeting']].forEach(function (k) {
+      var s = el('span', 'cal-key is-' + k[0]); s.append(el('i'), document.createTextNode(k[1])); legend.append(s);
+    });
+    nav.append(prev, el('h3', 'cal-month', MONTHS[m] + ' ' + y), next, now, legend);
+    box.append(nav);
+
+    // the month grid, Monday first, whole weeks
+    var grid = el('div', 'cal-grid');
+    grid.setAttribute('role', 'grid');
+    ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach(function (d) { grid.append(el('div', 'cal-dow', d)); });
+    var first = new Date(Date.UTC(y, m, 1));
+    var lead = (first.getUTCDay() + 6) % 7;
+    var inMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    var cells = Math.ceil((lead + inMonth) / 7) * 7;
+    var monthFirst = isoOf(first), monthLast = isoOf(new Date(Date.UTC(y, m, inMonth)));
+    for (var i = 0; i < cells; i++) {
+      var d = new Date(Date.UTC(y, m, 1 - lead + i));
+      var iso = isoOf(d), list = byDay[iso] || [];
+      var cell = el('button', 'cal-day' + (d.getUTCMonth() !== m ? ' is-out' : '') + (iso === today ? ' is-today' : '')
+        + (iso === calDay ? ' is-sel' : '') + (iso < today ? ' is-past' : '') + (list.length ? ' has-items' : ''));
+      cell.type = 'button';
+      cell.setAttribute('aria-label', dateLabel(iso) + (list.length ? ', ' + list.length + (list.length === 1 ? ' item' : ' items') : ', nothing due'));
+      cell.append(el('span', 'cal-num', String(d.getUTCDate())));
+      var chips = el('span', 'cal-chips');
+      list.slice(0, 3).forEach(function (r) {
+        var label = (r.time ? r.time + ' ' : '') + (r.client || String(r.task).split('\n')[0] || r.kind);
+        var c = el('span', 'cal-chip is-' + r.t + (r.days < 0 && r.t !== 'meeting' ? ' is-overdue' : ''), label);
+        c.title = r.kind + (r.client ? ' · ' + r.client : '') + (r.task ? '\n' + String(r.task).split('\n')[0] : '');
+        chips.append(c);
+      });
+      if (list.length > 3) chips.append(el('span', 'cal-more', '+' + (list.length - 3) + ' more'));
+      var dots = el('span', 'cal-dots');   // small screens: a dot per kind instead of the labels
+      ['call', 'reminder', 'meeting'].forEach(function (k) { if (list.some(function (r) { return r.t === k; })) dots.append(el('i', 'is-' + k)); });
+      cell.append(chips, dots);
+      (function (iso) {
+        cell.addEventListener('click', function () {
+          calDay = calDay === iso ? null : iso;
+          if (iso < monthFirst || iso > monthLast) calMonth = { y: +iso.slice(0, 4), m: +iso.slice(5, 7) - 1 };
+          dash.draw('reminders');
+        });
+      })(iso);
+      grid.append(cell);
+    }
+    box.append(grid);
+
+    // agenda under the grid: the picked day, else the whole month
+    var agenda = el('div', 'cal-agenda');
+    var shown = calDay ? (byDay[calDay] || []) : items.filter(function (r) { return r.date >= monthFirst && r.date <= monthLast; });
+    var ah = el('div', 'cal-agenda-head');
+    ah.append(el('h3', 'cal-agenda-title', calDay ? dateLabel(calDay) + ' · ' + relLabel(daysFrom(today, calDay)) : 'All of ' + MONTHS[m]));
+    if (calDay) {
+      var all = el('button', 'lg-link', 'Show the whole month'); all.type = 'button';
+      all.addEventListener('click', function () { calDay = null; dash.draw('reminders'); });
+      ah.append(all);
+    }
+    agenda.append(ah);
+    var al = el('ul', 'wq-list');
+    if (!shown.length) al.append(el('li', 'wq-empty', calDay ? 'Nothing due on this day.' : 'Nothing due in ' + MONTHS[m] + '.'));
+    var lastDay = null;
+    shown.forEach(function (r) {
+      if (!calDay && r.date !== lastDay) { al.append(el('li', 'wq-section' + (r.days < 0 && r.t !== 'meeting' ? ' is-alert' : ''), dateLabel(r.date))); lastDay = r.date; }
+      al.append(row(r));
+    });
+    agenda.append(al);
+    box.append(agenda);
+    ul.append(box);
+  }
+
   dash.draw('reminders', function (ul) {
     ul.replaceChildren();
     var res = dash.data('openReminders');
     if (res.status !== 'ok' || !res.data) { ul.append(el('li', 'wq-empty', res.status === 'error' ? 'Couldn’t load follow-ups and reminders.' : 'Loading…')); return; }
     var items = res.data.map(function (r) { return Object.assign({}, r, { t: r.kind === 'Follow-up' ? 'call' : 'reminder' }); });
-    var G = window.ASgoogle, gnotes = [];
-    if (G && G.status === 'ok' && G.data) {
-      var tk = G.data.tasks || {};
-      if (!tk.connected) gnotes.push('Connect Google Tasks in ArmSpace (Meetings or EOD → Connected apps) to see your tasks here.');
-      else if (tk.error) gnotes.push(tk.error);
-      if ((G.data.calendar || {}).error) gnotes.push(G.data.calendar.error);
-    }
     var typed = items.filter(function (r) { return type === 'all' || r.t === type; });
+    viewSeg.querySelectorAll('.wq-view-btn').forEach(function (b) {
+      var on = b.dataset.view === mode;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    card.classList.toggle('is-cal', mode === 'calendar');
+    tabs.hidden = mode === 'calendar';
+    if (mode === 'calendar') {
+      drawCalendar(ul);
+      return;
+    }
 
     // counts per timeframe (for the chosen type), and the starting view
     var counts = {};
@@ -1025,7 +1192,6 @@
       b.querySelector('.wq-n').textContent = counts[b.dataset.r];
     });
     card.querySelector('.wq-total').textContent = items.length + ' open';
-    gnotes.forEach(function (n) { ul.append(el('li', 'as-gnote', n)); });
 
     var test = RANGES.find(function (r) { return r[0] === range; })[2];
     var rows = typed.filter(function (r) { return test(r.days); });
@@ -1042,41 +1208,7 @@
         var s = section(r.days);
         if (s !== last) { ul.append(el('li', 'wq-section' + (s === 'Overdue' ? ' is-alert' : ''), s)); last = s; }
       }
-      var li = el('li', 'wq-row' + (r.days < 0 ? ' is-overdue' : ''));
-      var due = el('div', 'wq-due');
-      due.append(el('span', 'wq-rel', relLabel(r.days)));
-      due.title = dateLabel(r.date);
-      var who = el('button', 'wq-client', r.client || '—');
-      who.type = 'button';
-      who.title = 'Open client';
-      if (r.client) who.addEventListener('click', function () { window.ADVselect && window.ADVselect(r.client, true); });
-      else who.disabled = true;
-      var lines = String(r.task || '').split('\n');
-      var task = el('div', 'wq-task');
-      var first = lines[0].replace(/^Follow-up call:?\s*/, '') || (r.t === 'call' ? 'Follow-up call' : '');
-      if (r.t === 'reminder') task.append(el('span', 'wq-tag', 'Reminder'));
-      task.append(el('span', 'wq-task-main', first));
-      var rest = lines.slice(1).join(' ').replace(/^Last discussion:\s*/, '');
-      task.title = (first + (rest ? '\nLast discussion: ' + rest : '')).trim();
-      var kind = el('span', 'wq-kind', r.t === 'call' ? 'Follow-up' : 'Reminder');
-      var act = el('button', 'wq-act', r.t === 'call' ? 'Log call' : 'Mark done');
-      act.type = 'button';
-      if (r.t === 'call') {
-        act.addEventListener('click', function () {
-          window.ADVselect && window.ADVselect(r.client, true);
-          setTimeout(function () { var f = document.querySelector('#f-disc'); if (f) f.focus(); }, 350);
-        });
-      } else {
-        act.addEventListener('click', async function () {
-          act.disabled = true; act.textContent = 'Saving…';
-          try {
-            var c = await Promise.all([claude.use('db'), claude.use('user')]);
-            await c[0].doc('data/users/' + (await c[1].id()) + '/advisor/reminders/' + r.id).update({ status: 'Done', closedAt: new Date().toISOString() });
-          } catch (err) { act.disabled = false; act.textContent = 'Retry'; }
-        });
-      }
-      li.append(due, who, task, act);
-      ul.append(li);
+      ul.append(row(r));
     });
     if (total > rows.length || expanded && total > LIMIT) {
       var more = el('li', 'wq-more');
