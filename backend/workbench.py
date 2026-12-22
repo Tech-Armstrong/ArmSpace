@@ -325,15 +325,18 @@ def board(viewer: str | None = None) -> dict:
         for m in mem.values():
             m["sessions"] = max(m["sessions"], m["uploaded"])  # version-1 uploaders send no project list
         gh = e.get("github")
-        if listed is not None and not gh and e["names"]:
-            continue  # a local folder with no GitHub repo
+        choice = choices.get(key)
+        # GitHub answered: only its repos are projects, plus projects someone added by hand with "Add project"
+        # (they have a display name). A local folder, or a row made only by saving deliverables or settings under
+        # a name with no repo, is not shown.
+        if listed is not None and not gh and (e["names"] or not (choice is not None and choice.display_name)):
+            continue
         first = min((m["first"] for m in mem.values() if m["first"]), default=None)
         last = max((m["last"] for m in mem.values() if m["last"]), default=None)
         if gh:  # GitHub's dates count too: created (start) and last push (activity)
             pushed, created = _gh_time(gh.get("pushed_at")), _gh_time(gh.get("created_at"))
             last = max(filter(None, [last, pushed]), default=None)
             first = first or (_local_date(created) if created else None)
-        choice = choices.get(key)
         if choice is not None and choice.hidden_at and (last is None or last <= choice.hidden_at):
             continue  # deleted, and nobody has worked on it since
         status = choice.status if choice and choice.status in STATUSES else (

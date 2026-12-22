@@ -3,7 +3,8 @@
 Settings (backend/.env):
     GITHUB_OWNER   the GitHub account or organisation whose repos are the projects (default Tech-Armstrong;
                    several, comma-separated)
-    GITHUB_TOKEN   optional: a token that can read the owner's private repos too (without it, public repos only)
+    GITHUB_TOKEN   optional: a token that can read private repos too (without it, public repos only)
+Repos the owner only collaborates on (another person's repo they were added to) count as the team's too.
 
 The list is fetched at most every 10 minutes. If GitHub can't be reached, the last list is used; if there never
 was one, `repos()` returns None and the Workbench falls back to the projects people worked on in Claude Code.
@@ -64,13 +65,15 @@ def _fetch() -> list[dict]:
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 raise
-            rows = _pages(f"/users/{owner}/repos?type=owner")  # a personal account, not an organisation
+            rows = _pages(f"/users/{owner}/repos?type=all")  # a personal account: its own repos and ones it's a member of
         for r in rows:
             found[r["full_name"].lower()] = r
-    if os.getenv("GITHUB_TOKEN", "").strip():  # the token's own private repos (a personal account's)
+    if os.getenv("GITHUB_TOKEN", "").strip():  # private repos too: the owner's, its organisations' and shared ones
         try:
-            for r in _pages("/user/repos?affiliation=owner,organization_member"):
-                if r["owner"]["login"].lower() in wanted:
+            me = (_get("/user")[0] or {}).get("login", "").lower()
+            for r in _pages("/user/repos?affiliation=owner,collaborator,organization_member"):
+                # the owner's own token: everything it can see; someone else's: only the owners' repos
+                if me in wanted or r["owner"]["login"].lower() in wanted:
                     found[r["full_name"].lower()] = r
         except urllib.error.HTTPError:
             pass
