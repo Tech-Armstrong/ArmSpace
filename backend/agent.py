@@ -210,6 +210,14 @@ Meetings in the EOD (from Granola and, for RMs, Google Calendar)
   allocation and the proposed switch to the balanced advantage fund." The no-names rule of the general format
   applies to meetings too (describe the client or team by role, unless the role format names clients).
 - Never mention Granola, Google Calendar, transcripts, notes or recordings in the report. Leave out `meetings_not_work`.
+- `day_events`: work events (a training, session, meeting or visit) that an email received on an EARLIER day
+  announced for this day, e.g. "Axis AMC training session, 11:00-13:30, at Axis AMC's office". Each is part of this
+  day's work: give it its own task in the user's EOD format, written as attended ("Attended the Axis AMC training
+  session on <topics>."), with its time where the format has times (a work row's start and end, a table's Start /
+  End). Leave one out only when the same event is already in `meetings` or the email work (then merge it there), or
+  the user says they didn't attend. Never say how you learned of it (no "as per the email").
+- A notice of an event on a LATER day is not work of the report's day: leave it out (it goes in that day's report).
+  Only when the user did something for it on the day (prepared material, registered, organised it) is that work.
 - If `meetings_could_not_read` is not empty, call read_day_emails once more; if some still fail, tell the user in
   one line. If `meetings_source` says no meeting app is connected or meetings couldn't be read, write the EOD from the email
   and add one line to your reply (not to the report) saying meetings weren't included and why.

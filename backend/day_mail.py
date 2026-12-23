@@ -15,7 +15,7 @@ import base64
 import html
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
@@ -43,7 +43,10 @@ decisions. It is NOT WORK if it is any of these:
   reminders, case closures), even about a work account, unless the user replied or acted on them ON THE DAY;
 - personal matters: family, friends, siblings, shopping, non-work travel or bookings, studies, college, hostel,
   fees, refunds, health;
-- spam, or an EOD report itself.
+- spam, or an EOD report itself;
+- a notice or invitation the user only received for an event on a LATER day (a training, session, meeting or
+  holiday announced in advance) when the user did nothing with it on the day: the event belongs to the report of
+  the day it happens, not this one.
 Mail the user SENT is not automatically work: judge it by its topic the same way. Short messages between the user
 and a colleague or client that share a link, file or quick work update ARE work, even with little text.
 Otherwise, if unsure, it is NOT WORK.
@@ -443,6 +446,83 @@ def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str,
             "failed": failed, "calendar_ids": [m.get("calendar_id") for m in day_meetings if m.get("calendar_only")]}
 
 
+# ---------- events announced earlier for the day ----------
+EVENT_LOOKBACK_DAYS = 21  # how far back to look for a notice of an event on the report's day
+MAX_EVENT_THREADS = 15    # per day
+EVENT_PROMPT = """You read ONE email conversation the user ({user}) received before {day}. Decide whether it
+announces or schedules a WORK event that takes place ON {day} itself (check the day, month and year): a meeting,
+call, training, session, workshop, review, visit or presentation that the user is meant to attend or take part in
+(sent to them, their team or all employees).
+It is NOT such an event if the date is mentioned for another reason (a deadline, a NAV or report date, a holiday, a
+payment or settlement date), if it is a company's marketing webinar or newsletter, or if the mail says it was
+cancelled or moved to another day.
+Reply with exactly one line, nothing else:
+NONE
+or
+EVENT: <what it is, a few words, e.g. "Axis AMC training session"> | TIME: <HH:MM-HH:MM in 24h, or "-"> | PLACE: <venue, or "online", or "-"> | BY: <who organised it, or "-"> | DETAILS: <one line: purpose and topics, anything the user had to bring or do>
+Never invent anything."""
+
+
+def _date_terms(d: date) -> list[str]:
+    """How an email may write the date: "24th December", "24 Dec", "December 24", "24/12/2026"..."""
+    n = d.day
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    full, short = d.strftime("%B"), d.strftime("%b")
+    return list(dict.fromkeys([
+        f"{n}{suffix} {full}", f"{n} {full}", f"{n}{suffix} {short}", f"{n} {short}", f"{full} {n}", f"{short} {n}",
+        f"{full} {n}{suffix}", f"{d:%d/%m/%Y}", f"{d:%d-%m-%Y}", f"{d:%d.%m.%Y}", f"{n}/{d.month}/{d.year}"]))
+
+
+def _event_line(text: str) -> dict | None:
+    m = re.search(r"EVENT:\s*(.+)", text or "")
+    if not m:
+        return None
+    parts = dict(p.split(":", 1) if ":" in p else ("EVENT", p) for p in ("EVENT:" + m.group(1)).split(" | "))
+    get = lambda k: (parts.get(k) or "").strip().strip("-").strip()  # noqa: E731
+    return {"event": get("EVENT"), "time": get("TIME"), "place": get("PLACE"), "by": get("BY"),
+            "details": get("DETAILS")} if get("EVENT") else None
+
+
+def day_events(run, llm, user_id: str, days: list[date], skip: set) -> list[dict]:
+    """Work events that emails received in the EVENT_LOOKBACK_DAYS before each day announced for that day (e.g. a
+    training on 24 Dec announced on 23 Dec), so the event is in that day's EOD. Days still ahead are skipped.
+    `skip`: threads already read as the day's own mail."""
+    today = datetime.now(TZ).date()
+    out = []
+    for d in days:
+        if d > today:
+            continue
+        lo = datetime.combine(d, datetime.min.time(), TZ)
+        since = lo - timedelta(days=EVENT_LOOKBACK_DAYS)
+        terms = " OR ".join(f'"{t}"' for t in _date_terms(d))
+        found = _search(run, f"({terms}) after:{int(since.timestamp())} before:{int(lo.timestamp())} "
+                             "-in:sent -in:chats -in:drafts -category:promotions -category:social")
+        tids = [t for t in dict.fromkeys(m.get("threadId") for m in found if m.get("threadId")) if t not in skip]
+        label = d.strftime("%a, %d %b %Y").replace(" 0", " ")
+
+        def one(tid: str) -> dict | None:
+            try:
+                text, meta = format_thread(_thread(run, tid), lo, lo + timedelta(days=1))
+                if meta.get("automated_only"):
+                    return None
+                reply = llm.invoke([SystemMessage(EVENT_PROMPT.format(user=user_id, day=label)),
+                                    HumanMessage(text)]).text.strip()
+                ev = _event_line(reply)
+                return {**ev, "date": d.isoformat(), "subject": meta["subject"]} if ev else None
+            except Exception:  # noqa: BLE001 - one unreadable notice never stops the EOD
+                return None
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            got = [e for e in pool.map(one, tids[:MAX_EVENT_THREADS]) if e]
+        seen = set()
+        for e in got:  # the same event announced in two mails (a notice and a reminder): once
+            k = re.sub(r"[^a-z0-9]", "", e["event"].lower())[:30]
+            if k not in seen:
+                seen.add(k)
+                out.append(e)
+    return out
+
+
 # ---------- the whole day ----------
 def read_day(user_id: str, llm, start: str = "today", end: str | None = None) -> dict:
     rng = resolve_date_range.invoke({"start": start, "end": end} if end else {"start": start})
@@ -521,6 +601,13 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
             work.append({k: r[k] for k in ("subject", "user_sent", "messages_read", "messages_on_day", "notes")}
                         | ({"older_messages_shortened": r["older_shortened"]} if r["older_shortened"] else {}))
     messages = sum(r.get("messages_read", 0) for r in results)
+    events = []
+    if run is not None:
+        try:
+            events = day_events(run, llm, user_id, [date.fromisoformat(x["date"]) for x in rng["days"]],
+                                set(thread_ids))
+        except Exception as e:  # noqa: BLE001 - the rest of the EOD still works
+            print(f"EOD day events for {user_id} failed: {type(e).__name__}: {e}")
     out = {
         "period": rng["label"],
         "found": {"received_messages": len(received), "sent_messages": len(sent), "threads": len(thread_ids)},
@@ -529,6 +616,8 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
                     + (f" Read {len(meetings['meetings']) + len(meetings['not_work'])} meetings from "
                        f"{' and '.join(meetings['sources'])}." if meetings["status"] == "ok" else ""),
         "work_threads": work,
+        # work events announced earlier (e.g. a training notice received the day before) that happen on the day
+        "day_events": events,
         "not_work": not_work,
         "could_not_read": [f["thread_id"] for f in failed],
         "email_source": f"Email couldn't be read ({email_problem}): email not included" if email_problem else "Gmail",
@@ -586,6 +675,10 @@ def day_mail_tools(user_id: str, llm) -> list:
         Google Calendar, calendar meetings Granola didn't record (from the calendar entry only): `meetings` has
         notes per work meeting in the same TOPIC / NOTES / NEXT STEPS shape, and every one of them must be in the
         report too. `meetings_source` says whether Granola could be read.
+
+        `day_events` has work events that emails received in the weeks BEFORE the day announced for that day (a
+        training, session or meeting notice): {event, time, place, by, details, date}. They are part of that day's
+        work (see the EOD instructions).
 
         For Relationship Managers it also returns `client_tracker` (conversations logged, meetings done, reminders
         done, references and reviews recorded in their Client Tracker that day): every one of them must be in the
