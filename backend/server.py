@@ -1285,6 +1285,19 @@ async def index():
     return FileResponse(page)
 
 
+@app.middleware("http")
+async def revalidate_pages(request: Request, call_next):
+    """The site's pages and the Client Tracker's files (tracker/armspace.js, .css, index.html) keep the same names
+    on every deploy, so browsers must check them each time (an unchanged file is a quick 304); otherwise people keep
+    an old copy after a deploy. Next.js's /_next/static files have new names per build and stay cached."""
+    resp = await call_next(request)
+    path = request.url.path
+    if (request.method == "GET" and not path.startswith(("/api/", "/_next/static/"))
+            and "cache-control" not in resp.headers):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 if FRONTEND.exists():
     app.mount("/", StaticFiles(directory=FRONTEND), name="frontend")
 
