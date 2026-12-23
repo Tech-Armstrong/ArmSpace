@@ -270,9 +270,10 @@ def email_events(user_id: str) -> list[dict]:
                           f"Sent: {m.get('messageTimestamp', '')}\nSubject: {m.get('subject', '')}\n\n{body}\n</email>")
         prompt = EXTRACT_PROMPT.format(now=_now().strftime("%A %d %B %Y, %H:%M"), user=user_id)
         answer = _llm().invoke([SystemMessage(prompt), HumanMessage("\n\n".join(blocks))]).text.strip()
-        answer = re.sub(r"^```(?:json)?|```$", "", answer, flags=re.M).strip()
         try:
-            found = json.loads(answer).get("meetings") or []
+            from agent import json_object
+
+            found = json_object(answer).get("meetings") or []
         except (ValueError, AttributeError):
             found = []
         with _lock:

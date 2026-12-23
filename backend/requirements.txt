@@ -3,6 +3,7 @@ composio>=0.32
 composio-langchain>=0.32
 langgraph>=1.2
 langchain-openai>=1.0
+langchain-anthropic>=1.0  # Claude on Microsoft Foundry (CLAUDE_DEPLOYMENT)
 python-dotenv>=1.0
 python-dateutil>=2.9
 tzdata>=2024.1

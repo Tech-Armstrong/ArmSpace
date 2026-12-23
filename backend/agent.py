@@ -455,7 +455,66 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
     )
 
 
+def _foundry_base_url() -> str:
+    """Claude on Microsoft Foundry is served at https://<resource>.services.ai.azure.com/anthropic (Anthropic Messages
+    API), not on the OpenAI-compatible /openai/v1 path. Without its own setting, reuse the resource of
+    AZURE_OPENAI_ENDPOINT (<resource>.openai.azure.com, .services.ai.azure.com or .cognitiveservices.azure.com)."""
+    from urllib.parse import urlparse
+
+    if os.getenv("ANTHROPIC_FOUNDRY_BASE_URL"):
+        return os.environ["ANTHROPIC_FOUNDRY_BASE_URL"].rstrip("/")
+    resource = os.getenv("ANTHROPIC_FOUNDRY_RESOURCE") or \
+        (urlparse(os.getenv("AZURE_OPENAI_ENDPOINT", "")).hostname or "").split(".")[0]
+    if not resource:
+        raise RuntimeError("Set ANTHROPIC_FOUNDRY_RESOURCE (or ANTHROPIC_FOUNDRY_BASE_URL) for Claude on Foundry")
+    return f"https://{resource}.services.ai.azure.com/anthropic"
+
+
+def use_claude() -> bool:
+    return bool(os.getenv("CLAUDE_DEPLOYMENT"))
+
+
+def model_name() -> str | None:
+    """The deployment that answers, stored with each summary (llm_model / llm_model_used)."""
+    return os.getenv("CLAUDE_DEPLOYMENT") or os.getenv("AZURE_OPENAI_DEPLOYMENT")
+
+
+def json_mode(llm):
+    """OpenAI's JSON mode. Claude has no response_format parameter (sending it fails the request); the prompts
+    already ask for one JSON object and the callers parse it out of the text."""
+    if use_claude():
+        return llm
+    try:
+        return llm.bind(response_format={"type": "json_object"})
+    except Exception:  # noqa: BLE001
+        return llm
+
+
+def json_object(text: str):
+    """The JSON object in a model reply. Claude may put a line before it or wrap it in a ```json fence."""
+    import re
+
+    t = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
+    try:
+        return json.loads(t)
+    except ValueError:
+        start, end = t.find("{"), t.rfind("}")
+        if start < 0 or end < start:
+            raise
+        return json.loads(t[start:end + 1])
+
+
 def default_llm():
+    if use_claude():  # Claude deployment on the Azure (Microsoft) Foundry resource
+        from langchain_anthropic import ChatAnthropic
+
+        return ChatAnthropic(
+            model=os.environ["CLAUDE_DEPLOYMENT"],  # the Foundry deployment name, e.g. claude-opus-5-5
+            base_url=_foundry_base_url(),
+            api_key=os.getenv("ANTHROPIC_FOUNDRY_API_KEY") or os.environ["AZURE_OPENAI_API_KEY"],  # resource key
+            max_tokens=16000,  # room for thinking + long summaries; non-streaming stays under the SDK's timeout cap
+            max_retries=3,
+        )
     endpoint = os.environ["AZURE_OPENAI_ENDPOINT"].rstrip("/")
     deployment = os.environ["AZURE_OPENAI_DEPLOYMENT"]
     if "/openai/v1" in endpoint:  # new Azure v1 API: OpenAI-compatible, no api-version

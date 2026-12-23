@@ -100,15 +100,10 @@ def _timed_text(segs: list[dict]) -> str:
 
 # ---------- model ----------
 def _llm(json_mode: bool = False):
-    from agent import default_llm
+    from agent import default_llm, json_mode as as_json
 
     llm = default_llm()
-    if json_mode:
-        try:
-            return llm.bind(response_format={"type": "json_object"})
-        except Exception:  # noqa: BLE001
-            return llm
-    return llm
+    return as_json(llm) if json_mode else llm
 
 
 def _ask(prompt: str) -> str:
@@ -130,8 +125,9 @@ def _ask_json(prompt: str) -> dict:
     last = None
     for attempt in range(2):
         try:
-            text = _strip_fences(_llm(json_mode=True).invoke([HumanMessage(prompt)]).text)
-            data = json.loads(text)
+            from agent import json_object
+
+            data = json_object(_llm(json_mode=True).invoke([HumanMessage(prompt)]).text)
             return data if isinstance(data, dict) else {}
         except Exception as e:  # noqa: BLE001
             last = e

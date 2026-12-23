@@ -483,7 +483,9 @@ def _name_outsiders(user_id: str, meetings: list[dict]) -> None:
     prompt = NAME_PROMPT.format(user=user_id, domain=user_id.split("@")[-1])
     try:
         answer = upcoming._llm().invoke([SystemMessage(prompt), HumanMessage("\n".join(lines))]).text.strip()
-        names = json.loads(re.sub(r"^```(?:json)?|```$", "", answer, flags=re.M).strip()).get("names") or {}
+        from agent import json_object
+
+        names = json_object(answer).get("names") or {}
     except Exception:  # noqa: BLE001 - leave them unnamed; they're tried again next time
         return
     with _lock:

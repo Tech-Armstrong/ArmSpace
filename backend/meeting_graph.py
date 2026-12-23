@@ -65,6 +65,12 @@ _no_transcript: dict[tuple[str, str], float] = {}  # (user, meeting id) -> when 
 _not_client: set[tuple[str, str]] = set()  # (user, meeting id) the transcript showed wasn't with a client
 
 
+def _model_name():
+    from agent import model_name  # lazy: agent pulls in deepagents
+
+    return model_name()
+
+
 # ---------- connection ----------
 def enabled() -> bool:
     return all(os.getenv(k) for k in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD"))
@@ -210,7 +216,7 @@ def _store_tx(tx, user_id: str, user_name: str, m: dict, notes: dict, chars: int
         "transcript_chars": chars, "transcript_complete": complete,
         "tracker_note": (notes.get("short") or {}).get("note") or None,
         "tracker_next": (notes.get("short") or {}).get("next_step") or None,
-        "summary_version": notes.get("version") or SUMMARY_VERSION, "llm_model": os.getenv("AZURE_OPENAI_DEPLOYMENT"),
+        "summary_version": notes.get("version") or SUMMARY_VERSION, "llm_model": _model_name(),
         "summarized_at": datetime.now(TZ),
     }
     tx.run("""MERGE (u:User {id: $user_id}) SET u.name = $user_name

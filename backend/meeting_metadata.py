@@ -195,14 +195,16 @@ CONTEXT = """Context for this transcript (from the app, not from the meeting):
 - Leave meeting_id, llm_model_used and processed_at as "SYSTEM_GENERATED"; the backend fills them."""
 
 
-def _llm():
-    from agent import default_llm
+def _model_name():
+    from agent import model_name  # lazy: agent pulls in deepagents
 
-    llm = default_llm()
-    try:  # ask for a JSON object where the API supports it
-        return llm.bind(response_format={"type": "json_object"})
-    except Exception:  # noqa: BLE001
-        return llm
+    return model_name()
+
+
+def _llm():
+    from agent import default_llm, json_mode
+
+    return json_mode(default_llm())  # a JSON object where the API supports it
 
 
 def _parse_json(text: str) -> dict:
@@ -236,7 +238,7 @@ def analyse(meeting: dict, transcript: str, complete: bool, advisor: str) -> dic
         raw = _parse_json(answer)
     data = normalize(doc["schema"], raw)
     data["meeting_id"] = meeting["id"]
-    data["llm_model_used"] = os.getenv("AZURE_OPENAI_DEPLOYMENT", "unknown")
+    data["llm_model_used"] = (_model_name() or "unknown")
     data["processed_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     data["schema_version"] = doc["version"]
     if not complete:
@@ -357,7 +359,7 @@ def _store(user_id: str, m: dict, status: str, data: dict | None = None, error: 
         "id": m["id"], "user_id": user_id, "source_meeting_id": m["source_id"],
         "meeting_at": m["start"].astimezone(timezone.utc).replace(tzinfo=None), "meeting_title": m["title"][:500],
         "client_name": (m.get("client_name") or None) and m["client_name"][:255], "client_status": m.get("client_status"),
-        "schema_version": load_schema()["version"], "llm_model_used": os.getenv("AZURE_OPENAI_DEPLOYMENT"),
+        "schema_version": load_schema()["version"], "llm_model_used": _model_name(),
         "transcript_chars": chars, "status": status, "error": error,
         "data": json.dumps(data, ensure_ascii=False) if data else None, "processed_at": db.utcnow(),
     }

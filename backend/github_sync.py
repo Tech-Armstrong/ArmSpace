@@ -176,13 +176,9 @@ def _new_project(repo: str, by: str) -> str | None:
 
 # ---------- the AI ----------
 def _llm():
-    from agent import default_llm
+    from agent import default_llm, json_mode
 
-    llm = default_llm()
-    try:
-        return llm.bind(response_format={"type": "json_object"})
-    except Exception:  # noqa: BLE001
-        return llm
+    return json_mode(default_llm())  # OpenAI's JSON mode; Claude is asked for JSON in the prompt
 
 
 def decide(open_items: list[dict], commits: list[dict], llm=None) -> dict[str, dict]:
@@ -193,10 +189,13 @@ def decide(open_items: list[dict], commits: list[dict], llm=None) -> dict[str, d
     payload = {"open_deliverables": [{"id": i["id"], "text": i["text"], "due": i.get("due")} for i in open_items],
                "commits": [{"sha": c["sha"], "message": c["message"][:1500]} for c in commits]}
     reply = (llm or _llm()).invoke([SystemMessage(SYSTEM), HumanMessage(json.dumps(payload, ensure_ascii=False))])
-    text = reply.content if isinstance(reply.content, str) else str(reply.content)
-    try:
-        data = json.loads(re.sub(r"^```(?:json)?|```$", "", text.strip()))
+    from agent import json_object
+
+    try:  # .text: only the reply's text (Claude's content is a list of thinking and text blocks)
+        data = json_object(reply.text)
     except ValueError:
+        data = {}
+    if not isinstance(data, dict):
         data = {}
     out = {}
     for c in data.get("commits") or []:

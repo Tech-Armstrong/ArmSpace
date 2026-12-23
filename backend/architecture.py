@@ -209,13 +209,9 @@ Rules:
 
 
 def _llm():
-    from agent import default_llm
+    from agent import default_llm, json_mode
 
-    llm = default_llm()
-    try:
-        return llm.bind(response_format={"type": "json_object"})
-    except Exception:  # noqa: BLE001
-        return llm
+    return json_mode(default_llm())
 
 
 def _parse(text: str) -> dict:

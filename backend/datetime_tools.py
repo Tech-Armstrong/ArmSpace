@@ -42,6 +42,25 @@ def parse_day(text: str, today: date | None = None) -> date:
     return dateparser.parse(text, default=default, dayfirst=True, fuzzy=True).date()
 
 
+def period(text: str, today: date | None = None) -> tuple[date, date] | None:
+    """'this week' / 'last week' (Monday to Sunday) and 'this month' / 'last month' as (first day, last day)."""
+    today = today or now().date()
+    t = re.sub(r"\s+", " ", (text or "").strip().lower())
+    monday = today - timedelta(days=today.weekday())
+    if t == "this week":
+        return monday, monday + timedelta(days=6)
+    if t in {"last week", "previous week"}:
+        return monday - timedelta(days=7), monday - timedelta(days=1)
+    first = today.replace(day=1)
+    if t == "this month":
+        nxt = (first + timedelta(days=32)).replace(day=1)
+        return first, nxt - timedelta(days=1)
+    if t in {"last month", "previous month"}:
+        last = first - timedelta(days=1)
+        return last.replace(day=1), last
+    return None
+
+
 @tool
 def current_datetime() -> dict:
     """Current date and time in the user's time zone (India, Asia/Kolkata). Call this before interpreting
@@ -63,7 +82,8 @@ def resolve_date_range(start: str, end: str | None = None) -> dict:
     """Turn a user's date or date range into exact bounds in India time (Asia/Kolkata), plus UTC equivalents.
 
     Use this before filtering emails, files or events by date. Dates without a year (e.g. '16 nov') are in the
-    current year. Day-first numeric dates ('16/11') are supported, as are 'today', 'yesterday', 'N days ago'.
+    current year. Day-first numeric dates ('16/11') are supported, as are 'today', 'yesterday', 'N days ago', and
+    as `start` alone 'this week', 'last week' (Monday to Sunday), 'this month' and 'last month'.
 
     Args:
         start: First day, e.g. '16 nov', '2026-11-16', 'yesterday'.
@@ -73,8 +93,15 @@ def resolve_date_range(start: str, end: str | None = None) -> dict:
     [start 00:00 IST, day after end 00:00 IST) as IST ISO, UTC ISO and epoch seconds, plus ready-made filters: `gmail_query` (Gmail `q` operators, epoch based so they are exact in IST) and
     `drive_query` (Google Drive `q` on modifiedTime).
     """
-    first = parse_day(start)
-    last = parse_day(end) if end else first
+    try:
+        if not end and (span := period(start)):
+            first, last = span
+        else:
+            first = parse_day(start)
+            last = parse_day(end) if end else first
+    except (ValueError, OverflowError):  # tell the model instead of failing the whole turn
+        return {"error": f"Could not read {start!r}{f' to {end!r}' if end else ''} as dates. Pass actual days, "
+                         "e.g. start='14 dec', end='20 dec' (call current_datetime first if needed)."}
     if last < first:
         first, last = last, first
     lo = datetime.combine(first, time(), TZ)

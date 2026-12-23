@@ -48,6 +48,7 @@ cp backend/.env.example backend/.env    # Windows: copy backend\.env.example bac
 Fill in `backend/.env`:
 - `COMPOSIO_API_KEY`: from https://platform.composio.dev, under Settings -> API Keys
 - `AZURE_OPENAI_*` and `OPENAI_API_VERSION`: your Azure OpenAI resource and deployment. If your endpoint ends in `/openai/v1`, the API version is ignored.
+- `CLAUDE_DEPLOYMENT`: the name of a Claude deployment on the same Foundry resource. When set, every LLM call uses Claude (served at `https://<resource>.services.ai.azure.com/anthropic`). The resource name and key come from `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY` unless `ANTHROPIC_FOUNDRY_BASE_URL` (or `ANTHROPIC_FOUNDRY_RESOURCE`) and `ANTHROPIC_FOUNDRY_API_KEY` are set, as they must be when Claude is on a different resource.
 - `COMPOSIO_TOOLKITS`: the apps the agent may use, comma-separated (default `gmail,googledrive`)
 - `COMPOSIO_RM_TOOLKITS`: extra optional apps for Relationship Managers only (default `googlecalendar`; empty turns it off)
 
