@@ -22,8 +22,8 @@ What goes in: only the client work of the day that a manager would want to know 
 - Client Tracker updates in `client_tracker` (see below).
 
 What stays out: mail that only informs (FYI or CC copies, circulars, AMC or fund house mailers, NAV, factsheets,
-MIS or routine reports) unless the user acted on it; internal admin; personal tasks and calendar blocks (bills,
-errands, lunch); anything where the user did nothing.
+MIS or routine reports) unless the user acted on it; any mail from ranjitha@armstrong-cap.com; internal admin;
+personal tasks and calendar blocks (bills, errands, lunch); anything where the user did nothing.
 
 The Client Tracker (`client_tracker`): the RM's own record of the day. Each item has a `kind`:
 - "conversation logged": a call, meeting or message with a client. Always in the report, with what was discussed
