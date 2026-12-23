@@ -12,6 +12,18 @@ function openLinksInNewTab(html) {
   return tpl.innerHTML;
 }
 
+// Strikethrough only for ~~double~~ tildes. marked also strikes text between single tildes, so a summary that says
+// "~₹5 lakh ... ~₹1 lakh" (meaning "about") came out crossed out. A single ~ stays a plain character.
+marked.use({
+  tokenizer: {
+    del(src) {
+      const m = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?=[^~]|$)/.exec(src);
+      if (m) return { type: "del", raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) };
+      return undefined; // not false: false would fall back to marked's own rule, which takes single tildes
+    },
+  },
+});
+
 /** Markdown from the assistant -> safe HTML. Email content is untrusted, so always sanitize. */
 export function markdownToHtml(md) {
   // breaks: keep single line breaks (e.g. "Thanks,\nAishwarya" in a draft) instead of joining the lines.
