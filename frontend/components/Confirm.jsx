@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import AddMore, { buildEodFeedback } from "./AddMore";
 import EditableEmail from "./EditableEmail";
@@ -259,41 +260,78 @@ function ExcelPreview({ request }) {
     }
   }
 
+  // Esc closes the pop-up
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+
   const g = state.grid;
+  const today = g ? g.rows.filter((r) => r.new) : []; // only the rows this EOD adds; earlier days are in the workbook
+  const popup = open && (
+    <div className="xl-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+      <div className="xl-card" role="dialog" aria-modal="true" aria-label="Daily Work Report preview">
+        <header className="xl-card-head">
+          <Icon name="note" />
+          <div className="xl-card-title">
+            <strong>Daily Work Report{g ? ` · ${g.day}` : ""}</strong>
+            <span>{g ? `${today.length} row${today.length === 1 ? "" : "s"} this EOD adds${g.sheet ? ` · sheet ${g.sheet}` : ""}` : "Loading…"}</span>
+          </div>
+          {state.loading && g && <span className="xl-note">Updating…</span>}
+          <button type="button" className="icon-btn xl-close" aria-label="Close the Excel preview" title="Close (Esc)"
+            onClick={() => setOpen(false)}>
+            <Icon name="x" />
+          </button>
+        </header>
+        {state.error && <p className="attach-error" role="alert">{state.error}</p>}
+        {!g && !state.error && <p className="xl-note xl-card-wait">Preparing the preview…</p>}
+        {g && (
+          <div className="xl-sheet">
+            {g.top.length > 0 && (
+              <dl className="xl-top">
+                {g.top.map((cells, i) => <div key={i}>{cells.map((c, k) => <span key={k}>{c}</span>)}</div>)}
+              </dl>
+            )}
+            <div className="xl-scroll">
+              <table>
+                <thead><tr>{g.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {today.map((r, i) => <tr key={i}>{r.cells.map((c, k) => <td key={k}>{c}</td>)}</tr>)}
+                  {!today.length && (
+                    <tr><td colSpan={g.headers.length} className="xl-empty">No rows for {g.day} yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <p className="xl-note">Earlier days are already in your workbook; Download gives the whole file.</p>
+          </div>
+        )}
+        <footer className="xl-card-foot">
+          <button type="button" className="btn btn-quiet" disabled={saving} onClick={download}>
+            <Icon name="clip" />
+            <span>{saving ? "Preparing…" : "Download"}</span>
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => setOpen(false)}>Close</button>
+        </footer>
+      </div>
+    </div>
+  );
   return (
     <div className="xl-preview">
       <div className="xl-bar">
-        <button type="button" className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className="btn btn-quiet" aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <Icon name="note" />
-          <span>{open ? "Hide Excel" : "View Excel"}</span>
+          <span>View Excel</span>
         </button>
         <button type="button" className="btn btn-quiet" disabled={saving} onClick={download}>
           <Icon name="clip" />
           <span>{saving ? "Preparing…" : "Download"}</span>
         </button>
-        {open && state.loading && <span className="xl-note">Updating…</span>}
       </div>
-      {state.error && <p className="attach-error" role="alert">{state.error}</p>}
-      {open && g && (
-        <div className="xl-sheet" aria-label={`Daily Work Report, sheet ${g.sheet}`}>
-          {g.top.length > 0 && (
-            <dl className="xl-top">
-              {g.top.map((cells, i) => <div key={i}>{cells.map((c, k) => <span key={k}>{c}</span>)}</div>)}
-            </dl>
-          )}
-          <div className="xl-scroll">
-            <table>
-              <thead><tr>{g.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
-              <tbody>
-                {g.rows.map((r, i) => (
-                  <tr key={i} className={r.new ? "is-new" : ""}>{r.cells.map((c, k) => <td key={k}>{c}</td>)}</tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="xl-note">Highlighted: the rows this EOD adds for {g.day}. Earlier days are already in your workbook.</p>
-        </div>
-      )}
+      {!open && state.error && <p className="attach-error" role="alert">{state.error}</p>}
+      {popup && createPortal(popup, document.body)}
     </div>
   );
 }
@@ -517,8 +555,10 @@ export default function Confirm({ approvals, onSubmit, getSession }) {
   }, [decisions, approvals, onSubmit]);
 
   const wide = approvals.some((a) => a.actions?.some((x) => x.kind === "eod" && hasTable(x.arguments?.body)));
+  // an EOD: a wider card, the whole report shown at once (the page scrolls, not a box inside it), buttons in reach
+  const eod = approvals.some((a) => a.actions?.some((x) => x.kind === "eod"));
   return (
-    <section className={`confirm${submitted.current ? " is-settled" : ""}${wide ? " is-wide" : ""}`}>
+    <section className={`confirm${submitted.current ? " is-settled" : ""}${wide ? " is-wide" : ""}${eod ? " is-eod" : ""}`}>
       <header className="confirm-head">
         <Icon name="shield" />
         <span>{approvals.length > 1 ? "These need your OK" : "This needs your OK"}</span>

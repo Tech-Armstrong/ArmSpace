@@ -1009,9 +1009,9 @@ dash.draw('card', (el) => {
     d.append(a, v); grid.appendChild(d);
   }
   el.appendChild(grid);
-  if (r.lastDiscussion || r.nextStep) {
+  if (r.nextStep) {
     const p = document.createElement('p'); p.className = 'adv-sub'; p.style.margin = '0';
-    p.textContent = (r.lastDiscussion ? 'Last discussion: ' + r.lastDiscussion : '') + (r.nextStep ? (r.lastDiscussion ? ' · ' : '') + 'Next step: ' + r.nextStep : '');
+    p.textContent = 'Next step: ' + r.nextStep;
     el.appendChild(p);
   }
 });

@@ -754,7 +754,7 @@
 
 // ---------------------------------------------------------------------------------------------------------------
 // Clients tab: no "All clients" table; pick a client and their card opens (no Open button needed).
-// The client card is redrawn as a profile: header, key figures, status blocks, last discussion. Same data as before
+// The client card is redrawn as a profile: header, key figures, status blocks. Same data as before
 // (the tracker's own calculations: book, details, upcoming, openReminders, refSummary).
 // ---------------------------------------------------------------------------------------------------------------
 (function () {
@@ -923,12 +923,6 @@
       block('Quarterly review', [['Last review', r.lastReview ? F.date(r.lastReview) : ''], ['Next review', r.nextReview ? F.date(r.nextReview) : '']], r.reviewStatus),
       coming);
     wrap.append(grid);
-
-    if (r.lastDiscussion) {
-      var note = el('div', 'cp-note');
-      note.append(el('div', 'cp-note-lbl', 'Last discussion' + (r.lastConnect ? ' · ' + F.date(r.lastConnect) : '')), el('p', 'cp-note-txt', r.lastDiscussion));
-      wrap.append(note);
-    }
     root.append(wrap);
   });
 })();
