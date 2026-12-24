@@ -39,6 +39,21 @@ of Action, Regards):
   allocations, the recommendation). Say who it was for ("for the RM team", "for a client review").
 - Next Plan of Action: analysis to finish, data awaited, reports due, each with its date.
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for Research & Analytics, for example:
+- an AMC mailer, factsheet or market report the user may have used in an analysis, or only received;
+- a data request from an RM where it's unclear whether the user delivered it that day;
+- a webinar or market call where it's unclear whether the user attended for work.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 This user works in Research & Analytics. Be selective in STEP 1: also mark as NOT WORK mail that only informs and asks nothing of the user when the user

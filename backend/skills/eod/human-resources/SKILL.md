@@ -45,6 +45,21 @@ of Action, Regards):
 - Next Plan of Action: interviews and joinings coming up, documents awaited, follow-ups, each with its date
   ("Second-round interview for the Sales role on 26 Dec.").
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for HR, for example:
+- a candidate or employee mail where it's unclear whether the user handled it or a colleague did;
+- a recruitment-portal or job-board mail the user may or may not have acted on;
+- an internal announcement the user may have drafted or only received.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 This user works in Human Resources. Be selective in STEP 1: also mark as NOT WORK mail that only informs and asks nothing of the user when the user

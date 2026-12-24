@@ -50,6 +50,21 @@ newsletters), unless the user acted on it; automated notifications; personal mat
 "Thanks", "Noted" or "Okay"; and notices of events on a later day (they go in that day's report). Events announced
 earlier for THIS day come in `day_events`: each is its own heading, written as attended.
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for Tech & Automation, for example:
+- an automated GitHub, CI or Azure mail where it's unclear whether the user fixed something because of it;
+- a request from another team that a teammate may have picked up;
+- a vendor or SaaS mail about an account or setup the user may have worked on.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 This user works in Tech & Automation. Be selective in STEP 1: also mark as NOT WORK mail that only informs and asks nothing of the user when the user

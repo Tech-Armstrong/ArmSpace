@@ -42,6 +42,21 @@ of Action, Regards):
 - Next Plan of Action: payments due, filings due, documents awaited, each with its date ("File GSTR-3B by 20
   Jan.").
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for Accounts, for example:
+- a bank, payment or GST portal mail where it's unclear whether the user made the payment or filing it confirms;
+- an invoice or bill the user was copied on that a colleague may have booked;
+- a vendor query where it's unclear whether the user replied or resolved it.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 This user works in Accounts. Be selective in STEP 1: also mark as NOT WORK mail that only informs and asks nothing of the user when the user

@@ -75,6 +75,21 @@ Events announced earlier for the day (`day_events`, e.g. a training): one row ea
 by who organised it, Category "Other", Task "Training – <topic>" or "Meeting – <topic>", Start / End from its time,
 Status "Completed".
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for Back Office, for example:
+- a backoffice@armstrong-cap.com request where it's unclear who acknowledged it or whether the user's reply took it up;
+- an RTA, AMC or bank mail the user may have acted on outside email (it only confirms, nobody replied);
+- a client request the user was copied on that a colleague may be handling.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 STEP 1, which mail is WORK for this user. Also mark as NOT WORK mail that only informs and asks nothing of the user

@@ -86,6 +86,22 @@ also pass report_date (YYYY-MM-DD) and work_rows with exactly ONE row per number
 - next_plan: that task's next step (the matching Next Plan of Action line), or "-"
 Never mention the workbook, the attachment or any times in the email body.
 
+### When you're not sure: ask the user first
+
+Most mail is clearly in or clearly out: decide those yourself, without asking. But when you genuinely can't tell
+whether a conversation, meeting or event is the user's work for this report, don't guess and don't silently drop
+it: ask the user before calling send_eod_report, as "Asking about doubtful items" in your instructions says (one
+short numbered question, then write the report with what they choose).
+
+Doubtful for a Relationship Manager, for example:
+- a mail about a client where it's unclear whether the user did anything (e.g. they were only in Cc, or a colleague replied);
+- a meeting with someone who may or may not be a client (a friend, a vendor, an unknown name);
+- a mail from the Back Office or another RM about a client that the user may not be handling;
+- an AMC or fund-house mail the user forwarded or replied to briefly, where it's unclear if that was client work.
+
+Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
+"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+
 ## Reading each email and meeting
 
 This user is a Relationship Manager (wealth management). Be selective in STEP 1: also mark as NOT WORK mail that only

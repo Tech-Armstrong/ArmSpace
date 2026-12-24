@@ -49,14 +49,19 @@ decisions. It is NOT WORK if it is any of these:
   the day it happens, not this one.
 Mail the user SENT is not automatically work: judge it by its topic the same way. Short messages between the user
 and a colleague or client that share a link, file or quick work update ARE work, even with little text.
-Otherwise, if unsure, it is NOT WORK.
+If it only might be one of the NOT WORK kinds above (a promotion, alert, newsletter, personal mail), it is NOT WORK.
+UNSURE: a real work conversation where you can't tell whether it is the USER's work for this report: e.g. the
+user was only in Cc or To with others and didn't reply, a colleague may have handled it, it may be information only
+with no ask of the user, or the user's own role in it is unclear. The user is asked about these before the report
+is sent, so don't guess either way.
 
 STEP 2 - reply. The FIRST line of your reply must be exactly one of:
 CLASS: NOT WORK - <a few words why>
+CLASS: UNSURE - <a few words why, e.g. "only in Cc, a colleague replied">
 CLASS: WORK
 After "CLASS: NOT WORK" write nothing else.
 
-After "CLASS: WORK", read every message and every line, including quoted replies and forwarded emails inside a
+After "CLASS: WORK" or "CLASS: UNSURE", read every message and every line, including quoted replies and forwarded emails inside a
 message ("On ... wrote:", "Forwarded message", "From: ... Sent: ... Subject:" blocks): they often hold the actual
 task, figures, decisions or approvals. Ignore only signatures, legal disclaimers and exact repeats. Messages marked
 [ON THE DAY] are what the report covers; messages marked [EARLIER] are background, used only to explain the work.
@@ -72,9 +77,24 @@ NEXT STEPS:
 Write the notes as facts about the work. Say "the user" for {user}. Never invent anything."""
 
 
+def _unsure(answer: str) -> str | None:
+    """Why the model couldn't tell whether this is the user's work ('CLASS: UNSURE - <why>'), None if it could. The
+    agent asks the user about these before sending the EOD."""
+    first = answer.strip().splitlines()[0] if answer.strip() else ""
+    m = re.match(r"\s*CLASS:\s*UNSURE\b\s*[-:–]?\s*(.*)", first, flags=re.I)
+    return (m.group(1).strip() or "not sure it is the user's work") if m else None
+
+
+def _body(answer: str) -> str:
+    """The notes without the 'CLASS: ...' line."""
+    return re.sub(r"^\s*CLASS:\s*(WORK|UNSURE)\b[^\n]*\n?", "", answer, flags=re.I).strip()
+
+
 def _not_work(answer: str) -> bool:
     """The model's STEP 1 decision (first line 'CLASS: ...'); anything unclear counts as not work."""
     first = answer.strip().splitlines()[0].upper() if answer.strip() else ""
+    if _unsure(answer) is not None:
+        return False
     if "NOT WORK" in first:
         return True
     return not (first.startswith("CLASS: WORK") or first.startswith("TOPIC:"))
@@ -261,13 +281,16 @@ STEP 1 - decide: is this meeting the user's WORK?
 WORK means a meeting or call with clients, prospects, colleagues, partners or vendors about clients, portfolios,
 products, projects, tasks, reports, approvals or decisions (internal team meetings count). NOT WORK: personal calls,
 webinars or events the user only listened to, test recordings, or a meeting with no real content in the notes.
+UNSURE: notes with real content where you can't tell whether it was work (e.g. it may be a client or may be a
+friend, a vendor's pitch, or a personal call about money). The user is asked about these before the report is sent.
 
 STEP 2 - reply. The FIRST line of your reply must be exactly one of:
 CLASS: NOT WORK - <a few words why>
+CLASS: UNSURE - <a few words why>
 CLASS: WORK
 After "CLASS: NOT WORK" write nothing else.
 
-After "CLASS: WORK", continue in this shape, with no other text:
+After "CLASS: WORK" or "CLASS: UNSURE", continue in this shape, with no other text:
 TOPIC: <client, project or theme of the meeting, a few words>
 NOTES:
 - <one specific fact per line: the purpose of the meeting and who it was with (the client, company or team), what
@@ -440,8 +463,8 @@ def read_day_meetings(user_id: str, llm, lo: datetime, hi: datetime, label: str,
         elif _not_work(r["notes"]):
             not_work.append(r["title"])
         else:
-            r["notes"] = re.sub(r"^\s*CLASS:\s*WORK\s*\n?", "", r["notes"], flags=re.I).strip()
-            work.append({"title": r["title"], "time": r["time"], "notes": r["notes"]})
+            why = _unsure(r["notes"])
+            work.append({"title": r["title"], "time": r["time"], "notes": _body(r["notes"])} | ({"unsure": why} if why else {}))
     return {"status": "ok", "sources": sources, "problems": problems, "meetings": work, "not_work": not_work,
             "failed": failed, "calendar_ids": [m.get("calendar_id") for m in day_meetings if m.get("calendar_only")]}
 
@@ -597,9 +620,11 @@ def read_day(user_id: str, llm, start: str = "today", end: str | None = None) ->
         elif _not_work(r["notes"]):
             not_work.append(r["subject"])
         else:
-            r["notes"] = re.sub(r"^\s*CLASS:\s*WORK\s*\n?", "", r["notes"], flags=re.I).strip()
+            why = _unsure(r["notes"])
+            r["notes"] = _body(r["notes"])
             work.append({k: r[k] for k in ("subject", "user_sent", "messages_read", "messages_on_day", "notes")}
-                        | ({"older_messages_shortened": r["older_shortened"]} if r["older_shortened"] else {}))
+                        | ({"older_messages_shortened": r["older_shortened"]} if r["older_shortened"] else {})
+                        | ({"unsure": why} if why else {}))
     messages = sum(r.get("messages_read", 0) for r in results)
     events = []
     if run is not None:
@@ -668,7 +693,8 @@ def day_mail_tools(user_id: str, llm) -> list:
         It reads every conversation completely: every message, every line, including quoted replies and forwarded
         emails inside a message. `work_threads` has the notes for each work conversation; every one of them must
         be reflected in the report. `not_work` lists skipped promotions, newsletters, notifications and personal
-        mail: never put any of them in the report. `could_not_read` lists
+        mail: never put any of them in the report. A work thread or meeting with an `unsure` reason may not be the
+        user's work: ask the user about it before sending (see "Asking about doubtful items"). `could_not_read` lists
         conversations that failed (call again once if it is not empty).
 
         It also reads the user's meetings that day: Granola's notes and AI summary of each and, for users with
