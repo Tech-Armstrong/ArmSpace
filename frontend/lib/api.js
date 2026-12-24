@@ -197,6 +197,8 @@ export const api = {
   // the CEO's dashboard: the Tech & Automation team (projects, deliverables, EODs, leave, Claude Code)
   dashboard: () => get("/api/dashboard"),
   workbench: () => get("/api/workbench"),
+  // Sync: read the GitHub repos again and work out again who made each recent commit -> { checked, changed, unread }
+  syncGithub: () => post("/api/workbench/github-sync", {}, 180000),
   // add a project by hand: { name, description?, start_date?, status? } -> the new project
   addWorkbenchProject: (body) => post("/api/workbench/projects", body),
   // -> { deleted, removed } (removed: added by hand and gone; otherwise hidden until someone works on it again)

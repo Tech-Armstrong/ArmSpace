@@ -296,6 +296,7 @@ def board(viewer: str | None = None) -> dict:
 
     for key in choices:  # projects added by hand in the Workbench (no Claude Code work on them yet)
         proj[key]
+    _join_same_repo(proj, prows, srows, key_of)
     # The projects are the team's GitHub repos (github_repos.py). Claude Code work in a local folder counts towards
     # the repo it belongs to (its git remote, else the same name); a folder with no repo is not a project of its own.
     # GitHub never reached: the projects people worked on, as before.
@@ -401,6 +402,78 @@ def _by_member(raw) -> dict[str, list[dict]]:
 
 
 SHARED = "_shared"
+
+
+def in_project(folder: str | None, project: dict, aliases: dict[str, str]) -> bool:
+    """A Claude Code session's folder is this project's: the same name (renamed/merged followed), or one of its
+    folders (clones of the same repo under other names)."""
+    if not folder:
+        return False
+    k = _key(folder)
+    return _resolve(k, aliases) == project["key"] or k in {_key(f) for f in project.get("folders") or []}
+
+
+def _repo_homes() -> dict[str, str]:
+    """{repo (lower): project key} where each repo's GitHub commits have gone (github_sync), the newest first."""
+    t = db.github_commits
+    out = {}
+    with db.engine().connect() as c:
+        for r in c.execute(select(t.c.repo, t.c.project_key).where(t.c.project_key.is_not(None))
+                           .order_by(t.c.created_at.desc())).all():
+            out.setdefault(r.repo.lower(), r.project_key)
+    return out
+
+
+def _join_same_repo(proj: dict, prows, srows, key_of) -> None:
+    """Folders that are clones of the same GitHub repo, on different computers and under different names (e.g.
+    "ArmSpace" and "ArmSpace-main"), are one project: each such folder's work moves to the repo's project, the one
+    its GitHub commits go to (else the one named like the repo, else the first by name). Only those folders move: an
+    older hand merge of the folder into some other project (from before projects were repos) doesn't hold it there."""
+    groups = defaultdict(set)
+    for r in prows:
+        if r.repo:
+            groups[r.repo.lower()].add(key_of(r.name))
+    if not any(len(k) > 1 for k in groups.values()):
+        return
+    homes = _repo_homes()
+    for repo, keys in groups.items():
+        if len(keys) < 2:
+            continue
+        named = key_of(repo.split("/")[-1])
+        home = homes.get(repo) if homes.get(repo) in keys else min(keys, key=lambda k: (k != named, k))
+        into = proj[home]
+        moved = {(r.user_id, r.name) for r in prows if r.repo and r.repo.lower() == repo and key_of(r.name) != home}
+        for r in prows:
+            if (r.user_id, r.name) not in moved:
+                continue
+            e = proj[key_of(r.name)]
+            if r.name in e["names"]:
+                e["names"].remove(r.name)
+            into["names"].append(r.name)
+            into["repos"].add(r.repo)
+            src, dst = e["members"][r.user_id], into["members"][r.user_id]
+            dst["sessions"] += r.sessions or 0
+            src["sessions"] = max(0, src["sessions"] - (r.sessions or 0))
+            dst["first"] = min(filter(None, [dst["first"], r.start_date]), default=None)
+            if r.last_active and (dst["last"] is None or r.last_active > dst["last"]):
+                dst["last"] = r.last_active
+        for r in srows:  # the uploaded sessions of those folders
+            if (r.user_id, r.project) not in moved:
+                continue
+            e = proj[key_of(r.project)]
+            while r.project in e["names"]:
+                e["names"].remove(r.project)
+            into["names"].append(r.project)
+            dst = into["members"][r.user_id]
+            dst["uploaded"] += 1
+            e["members"][r.user_id]["uploaded"] = max(0, e["members"][r.user_id]["uploaded"] - 1)
+            dst["first"] = min(filter(None, [dst["first"], _local_date(r.first_at)]), default=None)
+            if r.last_at and (dst["last"] is None or r.last_at > dst["last"]):
+                dst["last"] = r.last_at
+        for k in keys - {home}:  # a repo's other entries no longer claim it
+            if k in proj and not any(r.repo and r.repo.lower() == repo and key_of(r.name) == k
+                                     for r in prows if (r.user_id, r.name) not in moved):
+                proj[k]["repos"] = {x for x in proj[k]["repos"] if x.lower() != repo}
 
 
 def _shared(raw) -> list[dict]:
@@ -702,7 +775,7 @@ def draft_architecture(key: str, body: dict) -> dict:
     with db.engine().connect() as c:
         rows = c.execute(select(s.c.project, s.c.title, s.c.events).where(s.c.user_id.in_(ids))
                          .order_by(s.c.last_at.desc())).all() if ids else []
-    mine = [r for r in rows if r.project and _resolve(_key(r.project), aliases) == key]
+    mine = [r for r in rows if in_project(r.project, project, aliases)]
     return architecture.draft(project, mine, str(body.get("instruction") or ""), body.get("current"))
 
 

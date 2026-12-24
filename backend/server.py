@@ -753,6 +753,21 @@ async def workbench_board(request: Request):
             "claude_code": await run_in_threadpool(claude_code.status, user_id, *_today_range())}
 
 
+@app.post("/api/workbench/github-sync")
+async def workbench_github_sync(request: Request):
+    """Workbench → Sync: read the team's GitHub repos again, and work out again who made each of the last 30 days'
+    commits (github_sync.resync), moving the credit on deliverables to them. Returns {checked, changed, unread}."""
+    await _tech_user(request)
+    import github_repos
+    import github_sync
+
+    def run():
+        github_repos.repos(force=True)
+        return github_sync.resync(log=lambda m: print(f"GitHub sync: {m}"))
+
+    return await run_in_threadpool(run)
+
+
 @app.post("/api/workbench/projects")
 async def workbench_add(request: Request):
     """Add a project by hand: {name, description?, start_date?, status?}."""

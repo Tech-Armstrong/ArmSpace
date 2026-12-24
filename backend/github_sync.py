@@ -7,9 +7,9 @@ in GITHUB_WEBHOOK_SECRET). For each new commit:
   ignored, renamed/merged names followed). A repo with no project yet becomes one with the first team member's
   push, unless its project was deleted in the Workbench;
 - the deliverables: the project's one list for the whole team; what a commit completes is credited to its author;
-- the person: commits are made as the team login (techops), so mostly: the team member whose Claude Code session on
-  this project was going on when the commit was made (or ended up to 3 hours before), else the only person who has
-  worked on the project. A team member's own commit email or GITHUB_USERS ("github-login-or-email=member email")
+- the person: commits are made as the team login (techops), so mostly: the team member whose Claude Code work on
+  this project (a session event) was nearest to when the commit was made (up to 3 hours before, 20 minutes after),
+  else the only person who has worked on the project. A team member's own commit email or GITHUB_USERS ("github-login-or-email=member email")
   wins when there is one. When nobody can be told, the deliverables are still updated, just without a name;
 - then, once per push for each person and project, the AI compares the commits with that person's open
   deliverables on the project: a deliverable a commit finishes is ticked, one it only works on is marked in progress,
@@ -19,6 +19,7 @@ commits GitHub marks as not new ("distinct": false) are skipped.
 
 Backend commands:
     python backend/github_sync.py recent        # the last commits handled, with what happened
+    python backend/github_sync.py sync          # work out again who made the last 30 days' commits (Workbench → Sync)
 """
 import hashlib
 import hmac
@@ -109,24 +110,54 @@ def _commit_time(commit: dict) -> datetime | None:
     return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
 
 
+def _event_times(raw) -> list[datetime]:
+    """The times (naive UTC) of a Claude Code session's events: [{t: ISO time, k, x}, ...]."""
+    try:
+        events = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    out = []
+    for e in events or []:
+        try:
+            t = datetime.fromisoformat(str(e.get("t") or "").replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            continue
+        out.append(t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t)
+    return out
+
+
+def _gap(when: datetime, first_at: datetime, last_at: datetime, events) -> timedelta | None:
+    """How far a commit is from someone's work in one session: from the session's nearest event (a session can stay
+    open for days, so two people's sessions both "going on" says nothing; who was typing right then does). None
+    when no event is in the window (at most SESSION_BEFORE before the commit, SESSION_AFTER after it)."""
+    times = [t for t in _event_times(events) if when - SESSION_BEFORE <= t <= when + SESSION_AFTER]
+    if times:
+        return min(abs(t - when) for t in times)
+    if _event_times(events):  # events, none near the commit: not this session
+        return None
+    # no event times kept: the session's span, as before
+    return timedelta(0) if first_at - SESSION_AFTER <= when <= last_at else abs(when - last_at)
+
+
 def _from_sessions(key: str, when: datetime | None, team: dict[str, str], project: dict | None,
                    aliases: dict[str, str] | None = None) -> str | None:
-    """Who made a commit that names nobody (everyone commits as the team login): the team member whose Claude Code
-    session on this project was going on when it was made, or ended shortly before. Else, if only one person has
-    ever worked on the project in Claude Code, them. None when it can't be told."""
+    """Who made a commit that names nobody (everyone commits as the team login): the team member who was working on
+    this project in Claude Code closest to when it was made (their nearest session event). Else, if only one person
+    has ever worked on the project in Claude Code, them. None when it can't be told."""
     if when is not None and team:
         s = db.claude_sessions
         aliases = workbench._aliases() if aliases is None else aliases
         with db.engine().connect() as c:
-            rows = c.execute(select(s.c.user_id, s.c.project, s.c.first_at, s.c.last_at).where(
+            rows = c.execute(select(s.c.user_id, s.c.project, s.c.first_at, s.c.last_at, s.c.events).where(
                 s.c.user_id.in_(list(team)), s.c.last_at >= when - SESSION_BEFORE,
                 s.c.first_at <= when + SESSION_AFTER)).all()
         best = None
+        mine = project if project and project.get("key") == key else {"key": key}
         for r in rows:
-            if not r.project or workbench._resolve(workbench._key(r.project), aliases) != key:
+            if not workbench.in_project(r.project, mine, aliases):
                 continue
-            gap = timedelta(0) if r.first_at - SESSION_AFTER <= when <= r.last_at else abs(when - r.last_at)
-            if best is None or gap < best[0]:
+            gap = _gap(when, r.first_at, r.last_at, r.events)
+            if gap is not None and (best is None or gap < best[0]):
                 best = (gap, r.user_id)
         if best:
             return best[1]
@@ -378,6 +409,101 @@ def handle_push(payload: dict, llm=None, log=print) -> dict:
     return counts
 
 
+# ---------- Sync: work out again who made each commit ----------
+SYNC_DAYS = 30  # commits handled in the last this many days
+SYNC_MAX = 200
+
+
+def _as_push(data: dict) -> dict:
+    """A commit from GitHub's REST API in the shape the push webhook gives it (id, author, committer, timestamp)."""
+    info = data.get("commit") or {}
+
+    def who(part):
+        login = data.get(part) if isinstance(data.get(part), dict) else {}
+        return {"email": (info.get(part) or {}).get("email"), "name": (info.get(part) or {}).get("name"),
+                "username": login.get("login")}
+
+    return {"id": data.get("sha"), "author": who("author"), "committer": who("committer"),
+            "timestamp": (info.get("author") or {}).get("date") or (info.get("committer") or {}).get("date")}
+
+
+def _github_commits(repo: str, since: datetime) -> dict[str, dict]:
+    """{sha: commit} for a repo's commits since a time, read from GitHub (one call per 100 commits, so the sync stays
+    well inside GitHub's limit without a token). Empty if unreadable (a private repo without GITHUB_TOKEN, ...)."""
+    import github_repos
+
+    out = {}
+    try:
+        for page in (1, 2, 3):
+            data, _ = github_repos._get(f"/repos/{repo}/commits?since={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+                                        f"&per_page=100&page={page}")
+            for d in data if isinstance(data, list) else []:
+                if isinstance(d, dict) and d.get("sha"):
+                    out[d["sha"]] = _as_push(d)
+            if not isinstance(data, list) or len(data) < 100:
+                break
+    except Exception:  # noqa: BLE001 - what was read is kept
+        pass
+    return out
+
+
+def _rename(items: list[dict], short: str, old: str | None, new: str) -> bool:
+    """Credit what one commit did on the deliverables to `new` instead of `old`. True if anything changed."""
+    changed = False
+    for i in items:
+        if not any(isinstance(r, dict) and r.get("sha") == short for r in i.get("commits") or []):
+            continue
+        if i.get("source") == "github" and i.get("owner") in (old, None):
+            i["owner"], changed = new, True
+        if i.get("done") and i.get("done_by") in (old, None) and i.get("done_by") != new:
+            i["done_by"], changed = new, True
+    return changed
+
+
+def resync(log=print) -> dict:
+    """Work out again who made each commit of the last SYNC_DAYS days (its author and time from GitHub, then whose
+    Claude Code work was nearest to it) and move the credit on the Workbench to them where it was wrong or missing.
+    Returns {checked, changed, unread}."""
+    t, w = db.github_commits, db.workbench_projects
+    since = db.utcnow() - timedelta(days=SYNC_DAYS)
+    with db.engine().connect() as c:
+        rows = c.execute(select(t.c.sha, t.c.repo, t.c.project_key, t.c.user_id, t.c.created_at).where(
+            t.c.status == "done", t.c.project_key.is_not(None), t.c.created_at >= since)
+            .order_by(t.c.created_at.desc()).limit(SYNC_MAX)).all()
+    team = {m["id"]: m["name"] for m in workbench.team()}
+    projects = {p["key"]: p for p in workbench.board()["projects"]}
+    aliases = workbench._aliases()
+    counts = {"checked": 0, "changed": 0, "unread": 0}
+    moves = []  # (sha, project key, old, new)
+    read = {repo: _github_commits(repo, since - timedelta(days=SYNC_DAYS)) for repo in {r.repo for r in rows}}
+    for r in rows:
+        counts["checked"] += 1
+        commit = read.get(r.repo, {}).get(r.sha)
+        if commit is None:
+            counts["unread"] += 1
+            commit = {"id": r.sha, "timestamp": r.created_at.isoformat() + "Z"}  # pushed then: near enough
+        who = _member(commit, {}, team) or _from_sessions(r.project_key, _commit_time(commit), team,
+                                                           projects.get(r.project_key), aliases)
+        if who and who != r.user_id:
+            moves.append((r.sha, r.project_key, r.user_id, who))
+    with db.engine().begin() as c:
+        for key in {m[1] for m in moves}:
+            row = c.execute(select(w.c.deliverables).where(w.c.key == key)).first()
+            items = [dict(i) for i in workbench._shared(row.deliverables if row else None)]
+            touched = False
+            for sha, k, old, new in moves:
+                if k == key:
+                    touched = _rename(items, sha[:7], old, new) or touched
+            if row and touched:
+                c.execute(update(w).where(w.c.key == key).values(deliverables=workbench._dump_shared(items),
+                                                                 updated_at=db.utcnow()))
+        for sha, key, old, new in moves:
+            c.execute(update(t).where(t.c.sha == sha).values(user_id=new))
+            counts["changed"] += 1
+            log(f"{sha[:7]} ({key}): {old or 'nobody'} -> {new}")
+    return counts
+
+
 def recent(limit: int = 30) -> list[dict]:
     t = db.github_commits
     with db.engine().connect() as c:
@@ -392,6 +518,9 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "recent":
         for r in recent():
             print(f"{r['at'][:16]}  {r['repo']}  {r['sha']}  {r['status']:<10}  {r['who'] or '-'}  {r['message']}  -> {r['result']}")
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "sync":
+        print(resync())
         return
     print(__doc__)
 

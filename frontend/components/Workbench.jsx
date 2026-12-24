@@ -221,6 +221,26 @@ export default function Workbench({ onMenu }) {
     }
   }
 
+  // Sync GitHub: new repos, and each recent commit credited again to whoever made it
+  const [syncing, setSyncing] = useState(false);
+  const [synced, setSynced] = useState("");
+  async function syncGithub() {
+    setSyncing(true);
+    setError("");
+    setSynced("");
+    try {
+      const r = await api.syncGithub();
+      await load(true);
+      setSynced(r.changed
+        ? `Synced: ${r.changed} of ${r.checked} commit${r.checked === 1 ? "" : "s"} now credited to the right person.`
+        : `Synced: all ${r.checked} recent commit${r.checked === 1 ? " was" : "s were"} already credited correctly.`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   const filtered = useMemo(
     () => (picked.size ? data.projects.filter((p) => picked.has(p.key)) : data.projects),
     [data.projects, picked],
@@ -314,6 +334,12 @@ export default function Workbench({ onMenu }) {
             ))}
           </div>
         )}
+        {!archOf && (
+          <button className="btn btn-quiet btn-sm wb-sync" type="button" onClick={syncGithub} disabled={syncing}
+            title="Read the GitHub repos again and check who made each commit of the last 30 days">
+            {syncing ? "Syncing…" : "Sync GitHub"}
+          </button>
+        )}
         <button className="icon-btn" type="button" aria-label="Refresh" title="Refresh" onClick={load} disabled={data.loading}>
           <Icon name="refresh" />
         </button>
@@ -323,6 +349,13 @@ export default function Workbench({ onMenu }) {
         <div className="wb-error" role="alert">
           <span>{error || data.error}</span>
           {error && <button type="button" className="link" onClick={() => setError("")}>Dismiss</button>}
+        </div>
+      )}
+
+      {synced && (
+        <div className="wb-synced" role="status">
+          <span>{synced}</span>
+          <button type="button" className="link" onClick={() => setSynced("")}>Dismiss</button>
         </div>
       )}
 
