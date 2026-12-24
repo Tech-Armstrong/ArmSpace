@@ -231,9 +231,10 @@ export default function Workbench({ onMenu }) {
     try {
       const r = await api.syncGithub();
       await load(true);
-      setSynced(r.changed
-        ? `Synced: ${r.changed} of ${r.checked} commit${r.checked === 1 ? "" : "s"} now credited to the right person.`
-        : `Synced: all ${r.checked} recent commit${r.checked === 1 ? " was" : "s were"} already credited correctly.`);
+      const parts = [];
+      if (r.imported) parts.push(`${r.imported} new commit${r.imported === 1 ? "" : "s"} added to deliverables`);
+      if (r.changed) parts.push(`${r.changed} commit${r.changed === 1 ? "" : "s"} now credited to the right person`);
+      setSynced(parts.length ? `Synced: ${parts.join("; ")}.` : "Synced: everything was already up to date.");
     } catch (e) {
       setError(e.message);
     } finally {
@@ -336,7 +337,7 @@ export default function Workbench({ onMenu }) {
         )}
         {!archOf && (
           <button className="btn btn-quiet btn-sm wb-sync" type="button" onClick={syncGithub} disabled={syncing}
-            title="Read the GitHub repos again and check who made each commit of the last 30 days">
+            title="Bring in commits from the last 7 days that haven't reached the Workbench, and check who made each recent commit">
             {syncing ? "Syncing…" : "Sync GitHub"}
           </button>
         )}

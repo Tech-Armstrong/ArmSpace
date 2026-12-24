@@ -755,15 +755,17 @@ async def workbench_board(request: Request):
 
 @app.post("/api/workbench/github-sync")
 async def workbench_github_sync(request: Request):
-    """Workbench → Sync: read the team's GitHub repos again, and work out again who made each of the last 30 days'
-    commits (github_sync.resync), moving the credit on deliverables to them. Returns {checked, changed, unread}."""
+    """Workbench → Sync GitHub: read the team's GitHub repos again, handle commits no webhook delivered (last 7 days,
+    github_sync.import_missed), then work out again who made each of the last 30 days' commits (github_sync.resync).
+    Returns {imported, checked, changed, unread}."""
     await _tech_user(request)
     import github_repos
     import github_sync
 
     def run():
         github_repos.repos(force=True)
-        return github_sync.resync(log=lambda m: print(f"GitHub sync: {m}"))
+        got = github_sync.import_missed(every_repo=True, log=lambda m: print(f"GitHub sync: {m}"))
+        return {"imported": got["done"], **github_sync.resync(log=lambda m: print(f"GitHub sync: {m}"))}
 
     return await run_in_threadpool(run)
 
@@ -1353,7 +1355,25 @@ def _summary_scheduler(stop: threading.Event) -> None:
                     print(f"Meeting graph: {done}")
         except Exception as e:  # never let the scheduler die
             print(f"Meeting graph job failed: {e}")
+        if _github_poll():  # repos without a webhook: their new commits reach the Workbench within 30 minutes
+            try:
+                import github_sync
+
+                done = github_sync.import_missed(log=lambda m: print(f"GitHub check: {m}"))
+                if done.get("repos"):
+                    print(f"GitHub check: {done}")
+            except Exception as e:  # never let the scheduler die
+                print(f"GitHub check failed: {e}")
         stop.wait(30 * 60)
+
+
+def _github_poll() -> bool:
+    """Only the live server checks GitHub on its own (GITHUB_POLL=on/off overrides): teammates' local servers share
+    the database, and two servers handling the same commit at once would add it twice."""
+    flag = os.getenv("GITHUB_POLL", "").strip().lower()
+    if flag:
+        return flag not in {"0", "false", "no", "off"}
+    return bool(os.getenv("WEBSITE_SITE_NAME"))  # set by Azure App Service
 
 
 _stop_scheduler = threading.Event()

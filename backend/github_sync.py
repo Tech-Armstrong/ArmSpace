@@ -1,7 +1,8 @@
 """GitHub -> Workbench: every pushed commit updates the committer's deliverables on that project.
 
 GitHub calls POST /api/github/webhook on every push (a webhook on the repo or the whole organisation, with the secret
-in GITHUB_WEBHOOK_SECRET). For each new commit:
+in GITHUB_WEBHOOK_SECRET). Repos without a webhook are caught up by import_missed: the live server checks GitHub every
+30 minutes, and Sync GitHub in the Workbench does it at once. For each new commit:
 - the project: GITHUB_REPO_PROJECTS ("repo=Project name,..."), else the project whose local folder is this repo
   (each Claude Code uploader reads its folders' GitHub remote), else the same name (case, spaces and punctuation
   ignored, renamed/merged names followed). A repo with no project yet becomes one with the first team member's
@@ -19,7 +20,8 @@ commits GitHub marks as not new ("distinct": false) are skipped.
 
 Backend commands:
     python backend/github_sync.py recent        # the last commits handled, with what happened
-    python backend/github_sync.py sync          # work out again who made the last 30 days' commits (Workbench → Sync)
+    python backend/github_sync.py sync          # Workbench → Sync GitHub: commits no webhook delivered (last 7 days),
+                                                # then who made each of the last 30 days' commits
 """
 import hashlib
 import hmac
@@ -424,7 +426,9 @@ def _as_push(data: dict) -> dict:
                 "username": login.get("login")}
 
     return {"id": data.get("sha"), "author": who("author"), "committer": who("committer"),
-            "timestamp": (info.get("author") or {}).get("date") or (info.get("committer") or {}).get("date")}
+            "timestamp": (info.get("author") or {}).get("date") or (info.get("committer") or {}).get("date"),
+            "message": info.get("message") or "", "url": data.get("html_url"),
+            "merge": len(data.get("parents") or []) > 1}
 
 
 def _github_commits(repo: str, since: datetime) -> dict[str, dict]:
@@ -504,6 +508,48 @@ def resync(log=print) -> dict:
     return counts
 
 
+# ---------- commits the webhook never delivered ----------
+IMPORT_DAYS = 7  # Sync GitHub / the server's own check read commits pushed in the last this many days
+_last_import: datetime | None = None  # when this server last checked (repos not pushed since are not opened)
+
+
+def import_missed(days: int = IMPORT_DAYS, every_repo: bool = False, llm=None, log=print) -> dict:
+    """Commits on the team's GitHub repos that never reached the webhook (a repo without one: GitHub user accounts
+    have no account-wide webhook, so each repo needs its own) are read from GitHub and handled exactly as a push.
+    Only repos pushed since the last check are opened (every_repo: all pushed in the last `days`), and commits
+    already handled are skipped, so a check costs a call or two to GitHub when nothing changed.
+    Returns {repos, done, skipped, no_project, no_member, failed}."""
+    global _last_import
+    import github_repos
+
+    now = db.utcnow()
+    since = now - timedelta(days=days)
+    cutoff = since if every_repo or _last_import is None else max(since, _last_import - timedelta(minutes=15))
+    totals = {"repos": 0, "done": 0, "skipped": 0, "no_project": 0, "no_member": 0, "failed": 0}
+    for r in github_repos.repos(force=True) or []:
+        try:
+            pushed = datetime.fromisoformat(str(r.get("pushed_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if pushed.astimezone(timezone.utc).replace(tzinfo=None) < cutoff:
+            continue
+        repo = r["full_name"]
+        found = _github_commits(repo, since)
+        seen = _seen(list(found))
+        fresh = sorted((c for sha, c in found.items() if sha not in seen), key=lambda c: c.get("timestamp") or "")
+        if not fresh:
+            continue
+        totals["repos"] += 1
+        for i in range(0, len(fresh), MAX_COMMITS):
+            batch = [{**c, "distinct": not c.get("merge")} for c in fresh[i:i + MAX_COMMITS]]
+            got = handle_push({"repository": {"full_name": repo}, "commits": batch, "pusher": {}}, llm, log)
+            for k, v in got.items():
+                totals[k] += v
+        log(f"{repo}: {len(fresh)} commit(s) not delivered by a webhook, handled now")
+    _last_import = now
+    return totals
+
+
 def recent(limit: int = 30) -> list[dict]:
     t = db.github_commits
     with db.engine().connect() as c:
@@ -520,6 +566,7 @@ def main() -> None:
             print(f"{r['at'][:16]}  {r['repo']}  {r['sha']}  {r['status']:<10}  {r['who'] or '-'}  {r['message']}  -> {r['result']}")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "sync":
+        print(import_missed(every_repo=True))
         print(resync())
         return
     print(__doc__)
