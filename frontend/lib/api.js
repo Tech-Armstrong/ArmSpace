@@ -25,21 +25,21 @@ async function post(path, body, ms, method = "POST") {
     }, ms);
   } catch (e) {
     if (e?.name === "AbortError") throw Object.assign(new Error("The server is taking too long to answer."), { timeout: true });
-    throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    throw new Error("Can't reach the server. Check your connection and try again.");
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (typeof data.detail === "string") throw new Error(data.detail);
-    throw new Error(res.status >= 500
-      ? `The server didn't answer properly (${res.status}). Check the terminal running \`npm run dev\` for errors.`
-      : `Something went wrong (${res.status}).`);
+    // a 5xx without a message: the server was restarting (a deploy) or hit a passing database error; worth retrying
+    if (res.status >= 500) throw Object.assign(new Error(`The server had a problem (${res.status}). Please try again in a moment.`), { serverDown: true });
+    throw new Error(`Something went wrong (${res.status}).`);
   }
   return data;
 }
 
 async function get(path, ms) {
   const res = await fetchWithin(path, { cache: "no-store" }, ms).catch(() => null);
-  if (!res || !res.ok) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+  if (!res || !res.ok) throw new Error("Can't reach the server. Check your connection and try again.");
   return res.json();
 }
 
@@ -50,7 +50,7 @@ async function getStrict(path, ms) {
     res = await fetchWithin(path, { cache: "no-store" }, ms);
   } catch (e) {
     if (e?.name === "AbortError") throw Object.assign(new Error("The server is taking too long to answer."), { timeout: true });
-    throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    throw new Error("Can't reach the server. Check your connection and try again.");
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
@@ -59,13 +59,14 @@ async function getStrict(path, ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Try `call` up to `times` times when it times out or can't reach the server (not when the server says no). */
+/** Try `call` up to `times` times when it times out, can't reach the server, or the server failed without saying why
+ * (restarting after a deploy); not when the server says no. */
 async function retry(call, times) {
   for (let i = 1; ; i++) {
     try {
       return await call();
     } catch (e) {
-      const retryable = e.timeout || /reach the server/.test(e.message);
+      const retryable = e.timeout || e.serverDown || /reach the server/.test(e.message);
       if (!retryable || i >= times) throw e;
       await sleep(1000 * i);
     }
@@ -113,7 +114,7 @@ export const api = {
   startSession: (userId, role, manager, person) =>
     retry(() => post("/api/session", {
       user_id: userId, role: role || null, ...managerBody(manager), ...(person ? { person } : {}),
-    }, 45000), 2),
+    }, 45000), 4),
   connect: (userId, toolkit, role, manager) =>
     post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager), remember: rememberMe() }),
   setManager: (manager) => post("/api/manager", managerBody(manager)),
@@ -127,7 +128,7 @@ export const api = {
     const form = new FormData();
     form.append("file", file);
     const res = await fetch("/api/holidays/upload", { method: "POST", body: form }).catch(() => null);
-    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
     return data;
@@ -137,7 +138,7 @@ export const api = {
     const form = new FormData();
     form.append("file", file);
     const res = await fetch("/api/work-report/upload", { method: "POST", body: form }).catch(() => null);
-    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
     return data;
@@ -197,7 +198,7 @@ export const api = {
   // the CEO's dashboard: the Tech & Automation team (projects, deliverables, EODs, leave, Claude Code)
   dashboard: () => get("/api/dashboard"),
   workbench: () => get("/api/workbench"),
-  // Sync: read the GitHub repos again and work out again who made each recent commit -> { checked, changed, unread }
+  // Sync GitHub: commits no webhook delivered, then who made each recent commit -> { imported, checked, changed, unread }
   syncGithub: () => post("/api/workbench/github-sync", {}, 180000),
   // add a project by hand: { name, description?, start_date?, status? } -> the new project
   addWorkbenchProject: (body) => post("/api/workbench/projects", body),
@@ -222,7 +223,7 @@ export const api = {
     const res = await fetch("/api/eod/work-report/preview", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...req, download: true }),
     }).catch(() => null);
-    if (!res) throw new Error("Can't reach the server. Check that `python server.py` is running.");
+    if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
