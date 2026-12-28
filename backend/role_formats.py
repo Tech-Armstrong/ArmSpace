@@ -10,9 +10,8 @@ import html
 import re
 from pathlib import Path
 
-# Back Office EOD: a task log table, one row per task (the team's existing sheet format).
-BACK_OFFICE_COLUMNS = ["Date", "Client", "Requested by", "Category", "Task", "Description", "Start", "End",
-                       "Time taken", "Status", "Next plan / Remarks"]
+# Back Office EOD: a task table with the columns of their EOD sheet (the date is in the intro and the sheet's day row).
+BACK_OFFICE_COLUMNS = ["Activity", "RM", "Client Name", "Brief Description of Activity", "Status"]
 
 # Every role's EOD is a skill file now: backend/skills/eod/<role>/SKILL.md (see skill() below). A role added
 # without one gets the general EOD shape; a format can still be put here as {"eod": ..., "notes": ...}.
@@ -103,11 +102,13 @@ def fix_back_office_summary(body_html: str) -> str:
     if not rows:
         return body_html
     headers = [_cell_text(c) for c in re.findall(r"<th\b.*?</th>", rows[0], re.S | re.I)]
-    if "Category" not in headers or "Status" not in headers:
+    sheet = "Category" not in headers and "Activity" in headers and "RM" in headers  # the sheet's own columns
+    if not (("Category" in headers or sheet) and "Status" in headers):
         return body_html
-    ci, si = headers.index("Category"), headers.index("Status")
-    cli = headers.index("Client") if "Client" in headers else None
-    di = headers.index("Description") if "Description" in headers else None
+    ci, si = headers.index("Activity" if sheet else "Category"), headers.index("Status")
+    find = lambda *names: next((headers.index(n) for n in names if n in headers), None)
+    cli = find("Client", "Client Name")
+    di = find("Description", "Brief Description of Activity")
     ti = [headers.index(h) for h in ("Start", "End", "Time taken")] if {"Start", "End", "Time taken"} <= set(headers) \
         else None
 
@@ -120,7 +121,8 @@ def fix_back_office_summary(body_html: str) -> str:
             new_rows.append(row)
             continue
         raw = _cell_text(cells[ci][1])
-        category = _CATEGORY_ALIASES.get(raw.lower(), raw or "Other")
+        # the sheet's Activity words are kept as written ("SIP Start", "NIGO"); the old categories are normalised
+        category = (raw or "Other") if sheet else _CATEGORY_ALIASES.get(raw.lower(), raw or "Other")
         counts[category] += 1
         split[category][_status_bucket(_cell_text(cells[si][1]))] += 1
         fixed = list(cells)

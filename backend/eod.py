@@ -170,7 +170,7 @@ def _report_day(value, subject: str = "") -> "date | None":
 
 
 def _uses_work_report(user_id: str) -> bool:
-    """Tech & Automation, Intern and Relationship Manager EODs always carry the Daily Work Report."""
+    """Tech & Automation, Intern, Relationship Manager and Back Office EODs always carry their work report sheet."""
     import work_report
 
     return auth.get_role(user_id) in work_report.ROLES
@@ -179,7 +179,11 @@ def _uses_work_report(user_id: str) -> bool:
 def _work_rows(user_id: str, args: dict) -> list[dict]:
     import work_report
 
-    times_only = auth.get_role(user_id) in work_report.TIMES_ONLY
+    role = auth.get_role(user_id)
+    if role in work_report.GROUPED:  # Back Office: the email's task table is the sheet's rows, edits included
+        return work_report.rows_from_table(final_body(args.get("body_html", ""))) \
+            or work_report.clean_rows(args.get("work_rows"))
+    times_only = role in work_report.TIMES_ONLY
     if args.get("final_rows") and not times_only:  # the rows as the user edited them in the approval card, as they are
         return work_report.user_rows(args["final_rows"])
     if args.get("final_rows"):  # RMs: only their Start / End times; everything else is worked out as before
@@ -202,7 +206,7 @@ def _work_report_preview(user_id: str, args: dict) -> dict:
 
     rows = _work_rows(user_id, args)
     if not rows:
-        return {"work_report": "Not attached: the report has no numbered headings to fill in."}             if _uses_work_report(user_id) else {}
+        return {"work_report": "Not attached: the report has no tasks to fill in."} if _uses_work_report(user_id) else {}
     day = _report_day(args.get("report_date"), args.get("subject", ""))
     if not work_report.get(user_id):
         return {"work_report": f"Not attached: the Daily Work Report template isn't at {work_report.template_path(user_id)}."}
@@ -238,7 +242,8 @@ def filled_work_report(user_id: str, args: dict) -> "tuple[object, list[dict], b
     doc = work_report.get(user_id) if rows else None
     if not doc:
         return None
-    return day, rows, work_report.fill(doc["data"], day, rows)[0]
+    grouped = True if auth.get_role(user_id) in work_report.GROUPED else None
+    return day, rows, work_report.fill(doc["data"], day, rows, grouped=grouped)[0]
 
 
 def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
@@ -379,6 +384,32 @@ def _rm_rows_doc(user_id: str) -> str:
         f'"{x}"' for x in (lists.get("status") or ["Completed", "WIP"])))
 
 
+BACK_OFFICE_ROWS_DOC = """
+            work_rows: not needed for this user (Back Office): the app writes each row of the report's task table
+                (Activity | RM | Client Name | Brief Description of Activity | Status) into the user's EOD sheet,
+                under a row with the day's date, and attaches it; never mention the sheet in the body.
+                Activity: the request type in the sheet's own words{activities}. RM: the RM the task was for, first
+                name as in the sheet{rms}; "Others" if none. Status: "Completed" or "WIP"."""
+
+
+def _back_office_rows_doc(user_id: str) -> str:
+    """The Back Office contract, with the Activity and RM words already used in their own sheet."""
+    import work_report
+
+    words = {}
+    doc = work_report.get(user_id)
+    if doc:
+        try:
+            words = work_report.sheet_words(doc["data"], limit=30)
+        except ValueError:
+            pass
+    quote = lambda xs: ", ".join(f'"{x}"' for x in xs)
+    return BACK_OFFICE_ROWS_DOC.format(
+        activities=f" (used so far: {quote(words['activity'])}; a new kind of request may get a new short name)"
+        if words.get("activity") else ', e.g. "SIP Start", "SIP Stop", "Purchase", "Redemption", "NIGO", "KYC Offline"',
+        rms=f" ({quote(words['assigned_by'])})" if words.get("assigned_by") else "")
+
+
 def eod_tools(user_id: str) -> list:
     @tool(TOOL_NAME)
     def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None,
@@ -421,6 +452,7 @@ def eod_tools(user_id: str) -> list:
         if start != -1:
             role = auth.get_role(user_id)
             rows_doc = (_intern_rows_doc(user_id, role) if role == "Intern" else _rm_rows_doc(user_id)
-                        if role == "Relationship Manager" else TECH_ROWS_DOC)
+                        if role == "Relationship Manager" else _back_office_rows_doc(user_id)
+                        if role == "Back Office" else TECH_ROWS_DOC)
             send_eod_report.description = doc[:start].rstrip() + rows_doc
     return [send_eod_report, save_my_name]

@@ -191,7 +191,7 @@ export default function Rail({
         </div>
 
         {role === TECH_ROLE && <ClaudeCode />}
-        {(role === TECH_ROLE || role === "Intern" || role === RM_ROLE) && <WorkReport />}
+        {(role === TECH_ROLE || role === "Intern" || role === RM_ROLE || role === "Back Office") && <WorkReport />}
         {role === TECH_ROLE && <SharedProfiles />}
         <Holidays upcoming={upcoming} isHR={role === HR_ROLE} onUpload={onUploadHolidays} />
         <EodRecipients manager={manager} eod={eod} onSave={onSetManager} />

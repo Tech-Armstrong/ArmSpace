@@ -47,7 +47,14 @@ INTERN_TEMPLATE = os.getenv("INTERN_WORK_REPORT_TEMPLATE",
 # Execution Time Taken, Activity Status, Next plan of action), kept in the repo; they can upload their own instead.
 RM_TEMPLATE = os.getenv("RM_WORK_REPORT_TEMPLATE",
                         os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "RM_EOD_Report.xlsx"))
-ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE, "Relationship Manager": RM_TEMPLATE}
+# Back Office keep one running EOD sheet (Date | Activity | RM | Client Name | Brief Description of Activity | Status):
+# a row with the day's date, then one row per task under it. The repo has it blank; they upload their own.
+BACK_OFFICE_TEMPLATE = os.getenv("BACK_OFFICE_WORK_REPORT_TEMPLATE",
+                                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
+                                              "Back_Office_EOD_Report.xlsx"))
+ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE, "Relationship Manager": RM_TEMPLATE,
+                  "Back Office": BACK_OFFICE_TEMPLATE}
+GROUPED = {"Back Office"}  # sheets with a date row per day and the tasks under it (no date on the task rows)
 ROLES = tuple(ROLE_TEMPLATES)  # whose EODs always carry their workbook
 TIMES_ONLY = {"Relationship Manager"}  # in the approval card only Start / End change; the rest comes from the report
 DAY_START = 10 * 60  # a sheet without Working Hours: the day starts at 10:00 (for Start / End in the approval card)
@@ -60,7 +67,7 @@ COLUMNS = {
     "sr": ("sr.", "sr", "sr. no", "sr no", "s. no", "s.no", "sl no", "sl. no", "#"),  # the whole header only
     "date": ("date",),
     "client": ("client name", "client"),
-    "assigned_by": ("who assigned", "assigned by", "assigned"),
+    "assigned_by": ("who assigned", "assigned by", "assigned", "rm"),
     "type": ("activity type", "category"),
     "activity": ("activity list", "task / activity", "task", "activity"),
     "description": ("description",),
@@ -188,7 +195,15 @@ def _lists(wb, ws) -> dict:
 def _as_date(v) -> date | None:
     if isinstance(v, datetime):
         return v.date()
-    return v if isinstance(v, date) else None
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str):  # a date typed as text, as the Back Office sheet does ("17-12-2026")
+        for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%d-%b-%Y", "%d %b %Y", "%Y-%m-%d", "%d-%m-%y"):
+            try:
+                return datetime.strptime(v.strip(), fmt).date()
+            except ValueError:
+                continue
+    return None
 
 
 def _dropdown(wb, ws, key: str, col: int) -> tuple[list[str], object | None]:
@@ -290,7 +305,7 @@ def describe(data: bytes) -> dict:
     cell = _label(ws, header, "name")
     name = str(cell.value).strip() if cell is not None and cell.value else None
     return {"sheet": ws.title, "rows": sum(1 for r in range(header + 1, last + 1)
-                                           if any(ws.cell(r, cols[k]).value not in (None, "") for k in CONTENT if k in cols)),
+                                           if any(ws.cell(r, cols[k]).value not in (None, "") for k in CONTENT if k in cols and k != "date")),
             "last_date": max(dates).isoformat() if dates else None, "employee": name, "columns": sorted(cols)}
 
 
@@ -331,14 +346,139 @@ def dropdown_lists(data: bytes) -> dict:
 
 
 # ---------- filling in a day ----------
-def fill(data: bytes, day: date, rows: list[dict]) -> tuple[bytes, int]:
-    """The workbook with `rows` as the work of `day` (replacing rows already there for that day at the end)."""
+def _date_rows(ws, header: int, last: int, cols: dict) -> list[int]:
+    """Rows that only carry a date (the day rows of a sheet grouped by day)."""
+    others = [c for k, c in cols.items() if k not in ("date", "sr")]
+    return [r for r in range(header + 1, last + 1) if _as_date(ws.cell(r, cols["date"]).value)
+            and all(ws.cell(r, c).value in (None, "") for c in others)]
+
+
+def is_grouped(ws, header: int, cols: dict) -> bool:
+    """A sheet grouped by day: day rows with only the date, task rows with no date."""
+    last = _last_row(ws, header, cols)
+    days = _date_rows(ws, header, last, cols)
+    undated = sum(1 for r in range(header + 1, last + 1) if ws.cell(r, cols["date"]).value in (None, "")
+                  and ws.cell(r, cols["activity"]).value not in (None, ""))
+    return bool(days) and undated >= len(days)
+
+
+def _words(ws, header: int, last: int, col: int) -> list[str]:
+    """A column's values in the sheet, most used first (its own spelling: 'SIP Start', 'Khushboo')."""
+    from collections import Counter
+
+    seen: Counter = Counter()
+    spelling: dict[str, Counter] = {}
+    for r in range(header + 1, last + 1):
+        v = str(ws.cell(r, col).value or "").strip()
+        if v and v != "-":
+            seen[v.lower()] += 1
+            spelling.setdefault(v.lower(), Counter())[v] += 1
+    return [spelling[k].most_common(1)[0][0] for k, _ in seen.most_common()]
+
+
+def sheet_words(data: bytes, limit: int = 40) -> dict:
+    """{activity, assigned_by, status}: the words already used in a grouped sheet's columns, most used first."""
+    from openpyxl import load_workbook
+
+    ws = _sheet(load_workbook(BytesIO(data)))
+    header, cols = _layout(ws)
+    last = _last_row(ws, header, cols)
+    return {k: _words(ws, header, last, cols[k])[:limit] for k in ("activity", "assigned_by", "status") if k in cols}
+
+
+def _same_word(value: str, known: list[str], fallback: str) -> str:
+    v = " ".join(str(value or "").split())
+    if not v or v == "-":
+        return fallback
+    return next((k for k in known if k.lower() == v.lower()), v)
+
+
+_FILLS = {"completed": ("FFE2EFDA", "FF375623"), "wip": ("FFFFF2CC", "FF7F6000")}  # the sheet's green and yellow
+
+
+def _fill_grouped(wb, ws, header: int, cols: dict, day: date, rows: list[dict]) -> int:
+    """A sheet grouped by day (Back Office): a date row for `day`, then one row per task under it, styled like the
+    sheet's last day; the status cells get the sheet's green (Completed) / yellow (WIP) rules. Sending the same day
+    again replaces that day's block. Returns the number of task rows."""
+    from openpyxl.formatting.rule import Rule
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles.differential import DifferentialStyle
+
+    last = _last_row(ws, header, cols)
+    days = _date_rows(ws, header, last, cols)
+    start = last + 1
+    if days and _as_date(ws.cell(days[-1], cols["date"]).value) == day:  # this day was written before: replace it
+        start = days[-1]
+    date_style = days[-1] if days and days[-1] < start else header + 1  # the template's own styled rows otherwise
+    tasks = [r for r in range(header + 1, start) if r not in days and ws.cell(r, cols["activity"]).value not in (None, "")]
+    task_style = tasks[-1] if tasks else header + 2
+    words = {k: _words(ws, header, last, cols[k]) for k in ("activity", "assigned_by", "status") if k in cols}
+    completed = _same_word("Completed", words.get("status", []), "Completed")
+    wip = next((w for w in words.get("status", []) if w.lower().startswith("wip")), "WIP")
+    span = range(1, max(cols.values()) + 1)
+
+    def styled(r, src):
+        for c in span:
+            if ws.cell(src, c).has_style:
+                ws.cell(r, c)._style = copy.copy(ws.cell(src, c)._style)
+
+    kept_date = ws.cell(days[-1], cols["date"]).value if days else None  # how the sheet types its dates
+    for r in range(start, max(last, start + len(rows)) + 1):  # clear the old block (and leftovers)
+        for c in span:
+            ws.cell(r, c).value = None
+    styled(start, date_style)
+    if isinstance(kept_date, str):  # the sheet types its dates as text: same here
+        ws.cell(start, cols["date"]).value = day.strftime("%d-%m-%Y")
+    else:
+        ws.cell(start, cols["date"]).value = datetime(day.year, day.month, day.day)
+        if not ws.cell(start, cols["date"]).number_format.startswith(("d", "m", "y")):
+            ws.cell(start, cols["date"]).number_format = "dd-mm-yyyy"
+    for i, row in enumerate(rows):
+        r = start + 1 + i
+        styled(r, task_style)
+        status = completed if _status_bucket_of(row.get("status")) == "completed" else wip
+        values = {"activity": _same_word(row.get("activity"), words.get("activity", []), "Other"),
+                  "assigned_by": _same_word(row.get("assigned_by"), words.get("assigned_by", []), "Others"),
+                  "client": " ".join(str(row.get("client") or "").split()) or "-",
+                  "description": row.get("description"), "status": status}
+        for key, value in values.items():
+            if key in cols:
+                ws.cell(r, cols[key]).value = value
+        cell = ws.cell(r, cols["description"])
+        cell.alignment = cell.alignment.copy(wrap_text=True, vertical="top")
+    if rows and "status" in cols:  # the status colours, as the sheet does it for every day
+        from openpyxl.utils import get_column_letter
+
+        letter = get_column_letter(cols["status"])
+        first, end = start + 1, start + len(rows)
+        area = f"{letter}{first}:{letter}{end}"
+        for word, (bg, fg) in (("WIP", _FILLS["wip"]), ("Completed", _FILLS["completed"])):
+            dxf = DifferentialStyle(font=Font(color=fg), fill=PatternFill(bgColor=bg, fill_type="solid"))
+            rule = Rule(type="containsText", operator="containsText", text=word, dxf=dxf)
+            rule.formula = [f'NOT(ISERROR(SEARCH("{word}",{letter}{first})))']
+            ws.conditional_formatting.add(area, rule)
+    return len(rows)
+
+
+def _status_bucket_of(value) -> str:
+    v = str(value or "").strip().lower()
+    return "completed" if v.startswith(("complete", "done")) else "wip"
+
+
+def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None) -> tuple[bytes, int]:
+    """The workbook with `rows` as the work of `day` (replacing rows already there for that day at the end).
+    grouped: a sheet with a date row per day and the tasks under it (Back Office); None = tell from the sheet."""
     from openpyxl import load_workbook
     from openpyxl.formula.translate import Translator
 
     wb = load_workbook(BytesIO(data))
     ws = _sheet(wb)
     header, cols = _layout(ws)
+    if grouped or (grouped is None and is_grouped(ws, header, cols)):
+        n = _fill_grouped(wb, ws, header, cols, day, rows)
+        out = BytesIO()
+        wb.save(out)
+        return out.getvalue(), n
     last = _last_row(ws, header, cols)
 
     start = last + 1  # sending the same day again: overwrite its rows at the end of the table
@@ -605,6 +745,41 @@ def rows_from_body(body_html: str) -> list[dict]:
     return clean_rows(rows)
 
 
+# email table header -> row key (the Back Office task table: Activity | RM | Client Name | Brief Description | Status)
+_TABLE_KEYS = (("description", ("description",)), ("client", ("client",)), ("assigned_by", ("rm", "requested by")),
+               ("status", ("status",)), ("activity", ("activity", "category", "task")))
+
+
+def rows_from_table(body_html: str) -> list[dict]:
+    """One row per row of the report's task table (the email as it will be sent, with the user's edits), so the
+    workbook always matches the email. Empty if the body has no such table."""
+    import html as html_lib
+
+    table = re.search(r"<table\b.*?</table>", body_html or "", re.S | re.I)
+    if not table:
+        return []
+    trs = re.findall(r"<tr\b.*?</tr>", table.group(0), re.S | re.I)
+    text = lambda cell: " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", cell)).split())
+    if len(trs) < 2:
+        return []
+    headers = [text(c).lower() for c in re.findall(r"<t[hd]\b.*?</t[hd]>", trs[0], re.S | re.I)]
+    at = {}
+    for key, words in _TABLE_KEYS:  # most specific first; a column serves one key
+        for i, h in enumerate(headers):
+            if i not in at.values() and any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", h) for w in words):
+                at[key] = i
+                break
+    if not {"activity", "description"} <= at.keys():
+        return []
+    rows = []
+    for tr in trs[1:]:
+        cells = [text(c) for c in re.findall(r"<td\b.*?</td>", tr, re.S | re.I)]
+        if len(cells) <= max(at.values()):
+            continue
+        rows.append({k: cells[i] for k, i in at.items()})
+    return clean_rows(rows)
+
+
 def rows_for_report(body_html: str, model_rows, sheet_words: bool = False) -> list[dict]:
     """The rows to write: one per heading of the report as it will be sent. The model's own rows (if any) fill in
     time taken, status and next plan for the heading they match; anything they don't cover comes from the body.
@@ -669,11 +844,14 @@ def preview_grid(data: bytes, day: date, rows: list[dict], max_rows: int = 300) 
         if any(cells):
             top.append([c for c in cells if c])
     first_new = last - len(rows) + 1
+    if rows and first_new - 1 > header and _as_date(ws.cell(first_new - 1, cols["date"]).value) == day \
+            and all(ws.cell(first_new - 1, c).value in (None, "") for k, c in cols.items() if k not in ("date", "sr")):
+        first_new -= 1  # a sheet grouped by day: the day's date row is part of what this EOD adds
     out = []
     for r in range(max(header + 1, last - max_rows + 1), last + 1):
         cells = [text(ws.cell(r, c).value) for c in range(1, width + 1)]
         new = r >= first_new
-        if new and "time" in cols:
+        if new and "time" in cols and 0 <= r - first_new < len(rows):
             cells[cols["time"] - 1] = rows[r - first_new].get("time_taken") or cells[cols["time"] - 1]
         out.append({"cells": cells, "new": new})
     return {"sheet": ws.title, "top": top, "day": f"{day:%d %b %Y}",
