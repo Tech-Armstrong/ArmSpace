@@ -77,8 +77,8 @@ def toolkit_status(user_id: str) -> list[dict]:
         if slug in pinned:  # confirmed through the web sign-in: only that exact connection counts
             try:
                 connected = account_status(pinned[slug]) == "ACTIVE"
-            except Exception:
-                connected = False
+            except Exception:  # Composio didn't answer: a passing error isn't a lost connection, so no sign-in again
+                connected = True  # (a connection that really ended shows up when the app is used)
         elif slug in CONFIRMED_ONLY:  # the server only ever uses a connection made through the web sign-in
             connected = False
         else:

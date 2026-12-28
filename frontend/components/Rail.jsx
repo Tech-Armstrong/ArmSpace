@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
+import { sectionsFor } from "./Home";
 import { ManagerPicker, managerReady } from "./SignIn";
 import { api } from "@/lib/api";
 import { clockTime, formatDate, fromIso, isoDate, istWall, todayIso } from "@/lib/utils";
@@ -14,16 +15,16 @@ const short = (iso) => formatDate(fromIso(iso), { day: "numeric", month: "short"
 
 /**
  * Left rail: the Meetings / EOD workspace switch; new conversation. Meetings: the last 7 days (summarize that day's
- * Granola meetings), another date, connected apps. EOD: the last 7 days (click one to write that day's EOD; each has a Leave toggle);
- * another date (write its EOD or mark leave); upcoming company holidays (HR can upload the list); who gets the EOD
+ * Granola meetings), another date, connected apps. EOD: the last 7 days (click one to write that day's EOD; leave approved
+ * in Crew shows as "On leave"); another date (write its EOD); upcoming company holidays (HR uploads the list in Crew); who gets the EOD
  * (change manager); account. Leave days and holidays are skipped: no EOD can be started for them from here.
  */
 const RAIL_KEY = "rail-collapsed";
 
 export default function Rail({
-  userId, role, activeDay, busy, leaveDays, holidays, onNewChat, onEod, onToggleLeave, onUploadHolidays,
+  userId, role, activeDay, busy, leaveDays, holidays, onNewChat, onEod,
   manager, eod, onSetManager, onSwitchUser, apps = [], onConnectApp, mode = "eod", onMode, onTeam = false, onMeetings,
-  upcomingMeetings, onRefreshUpcoming, onPrepMeeting, clientFolders,
+  upcomingMeetings, onRefreshUpcoming, onPrepMeeting, clientFolders, crewTab, crewInfo, onOpenCrew, onDashboard,
 }) {
   const [other, setOther] = useState("");
   const [collapsed, setCollapsed] = useState(false); // the rail folded to a strip of icons (remembered on this device)
@@ -60,9 +61,9 @@ export default function Rail({
     [holidays, today],
   );
 
-  const tabs = [["meetings", "Meetings", "calendar"], ["eod", "EOD", "mail"],
-    ...(role === RM_ROLE ? [["tracker", "Tracker", "grid"]] : []),
-    ...(onTeam ? [["workbench", "Workbench", "flow"]] : [])];
+  const sections = sectionsFor({ showTracker: role === RM_ROLE, showWorkbench: onTeam });
+  const here = sections.find((x) => x.id === mode);
+  const goTo = (id) => { if (id === mode) return; if (id === "crew") onOpenCrew?.("overview"); else onMode(id); };
 
   return (
     <nav className="rail" aria-label="Days">
@@ -74,25 +75,20 @@ export default function Rail({
             <Icon name="sidebar" />
           </button>
         </div>
-        <div className={`mode-switch${tabs.length === 4 ? " is-4" : tabs.length === 3 ? " has-3" : ""}`} role="tablist" aria-label="Workspace">
-          {tabs.map(([key, label, icon]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={mode === key}
-              className={`mode-tab${mode === key ? " is-active" : ""}`}
-              disabled={busy}
-              onClick={() => mode !== key && onMode(key)}
-              title={collapsed ? label : undefined}
-              aria-label={collapsed ? label : undefined}
-            >
-              <Icon name={icon} />
-              <span>{label}</span>
+        <button type="button" className="rail-home" onClick={onDashboard} disabled={busy}
+          title={collapsed ? "Dashboard" : "Back to the dashboard with all sections"} aria-label={collapsed ? "Dashboard" : undefined}>
+          <Icon name="home" /><span>Dashboard</span>
+        </button>
+        <div className="rail-switch" role="tablist" aria-label="Sections">
+          {sections.map((x) => (
+            <button key={x.id} type="button" role="tab" aria-selected={mode === x.id} aria-label={x.label} title={x.label}
+              className={`rail-switch-btn${mode === x.id ? " is-active" : ""}`} disabled={busy && mode !== x.id} onClick={() => goTo(x.id)}>
+              <Icon name={x.icon} />
             </button>
           ))}
         </div>
-        {mode !== "tracker" && mode !== "workbench" && (
+        {here && <div className="rail-here">{here.label}</div>}
+        {mode !== "tracker" && mode !== "workbench" && mode !== "crew" && (
           <button className="rail-new" type="button" onClick={onNewChat} disabled={busy}>
             <Icon name="plus" />
             New conversation
@@ -100,7 +96,14 @@ export default function Rail({
         )}
       </div>
 
-      {mode === "workbench" ? (
+      {mode === "crew" ? (
+        <div className="rail-section rail-crew">
+          <p className="rail-note">
+            Leave, the team calendar, the directory and your details are all on the Crew page: switch views with the
+            buttons at the top. Approved leave is skipped in your EODs automatically.
+          </p>
+        </div>
+      ) : mode === "workbench" ? (
         <div className="rail-section">
           <div className="rail-label">Workbench</div>
           <p className="rail-note">
@@ -144,24 +147,12 @@ export default function Rail({
                   type="button"
                   className={`day${activeDay === d.iso ? " is-active" : ""}`}
                   disabled={busy || off}
-                  title={holiday ? `Holiday: ${holiday} (skipped)` : leave ? "Marked as leave: skipped" : `Write the EOD for ${d.short}`}
+                  title={holiday ? `Holiday: ${holiday} (skipped)` : leave ? "On leave (from Crew): skipped" : `Write the EOD for ${d.short}`}
                   onClick={() => onEod(d.iso)}
                 >
                   <span className="day-name">{d.name}</span>
                   <span className="day-date">{holiday || (leave ? "On leave" : d.short)}</span>
                 </button>
-                {!holiday && (
-                  <button
-                    type="button"
-                    className="leave-toggle"
-                    aria-pressed={leave}
-                    aria-label={leave ? `Remove leave on ${d.short}` : `Mark ${d.short} as leave`}
-                    title={leave ? "Not on leave" : "Mark as leave"}
-                    onClick={() => onToggleLeave(d.iso, !leave)}
-                  >
-                    {leave ? <Icon name="x" /> : "Leave"}
-                  </button>
-                )}
               </li>
             );
           })}
@@ -176,13 +167,10 @@ export default function Rail({
                 type="button"
                 className="btn btn-primary btn-sm"
                 disabled={busy || otherIsLeave || otherIsFuture}
-                title={otherIsLeave ? "Marked as leave: skipped" : otherIsFuture ? "This day hasn't happened yet" : ""}
+                title={otherIsLeave ? "On leave (from Crew): skipped" : otherIsFuture ? "This day hasn't happened yet" : ""}
                 onClick={() => onEod(other)}
               >
                 Write EOD
-              </button>
-              <button type="button" className="btn btn-quiet btn-sm" onClick={() => onToggleLeave(other, !otherIsLeave)}>
-                {otherIsLeave ? "Not on leave" : "Mark as leave"}
               </button>
             </div>
           )}
@@ -193,18 +181,24 @@ export default function Rail({
         {role === TECH_ROLE && <ClaudeCode />}
         {(role === TECH_ROLE || role === "Intern" || role === RM_ROLE || role === "Back Office") && <WorkReport />}
         {role === TECH_ROLE && <SharedProfiles />}
-        <Holidays upcoming={upcoming} isHR={role === HR_ROLE} onUpload={onUploadHolidays} />
+        <Holidays upcoming={upcoming} isHR={role === HR_ROLE} />
         <EodRecipients manager={manager} eod={eod} onSave={onSetManager} />
         <ConnectedApps apps={apps} onConnect={onConnectApp} />
       </div>
       )}
 
       <div className="rail-foot">
-        <span className="avatar" aria-hidden="true">{userId.charAt(0).toUpperCase()}</span>
-        <span className="rail-who">
-          <span className="rail-user">{userId}</span>
-          {role && <span className="rail-role">{role}</span>}
-        </span>
+        <button type="button" className={`rail-me${mode === "crew" && crewTab === "details" ? " is-active" : ""}`}
+          onClick={() => onOpenCrew?.("details")} title="Your details and leave (Crew)">
+          <span className="avatar" aria-hidden="true">
+            {(crewInfo?.name || userId).charAt(0).toUpperCase()}
+            {crewInfo?.pending_for_me > 0 && <i className="rail-me-dot" />}
+          </span>
+          <span className="rail-who">
+            <span className="rail-user">{crewInfo?.name && !/@/.test(crewInfo.name) ? crewInfo.name : userId}</span>
+            {role && <span className="rail-role">{crewInfo?.on_leave_today ? "On leave today" : role}</span>}
+          </span>
+        </button>
         <ThemeToggle />
         <button className="link" type="button" onClick={onSwitchUser}>Switch</button>
       </div>
@@ -498,27 +492,7 @@ function MeetingDays({ days, today, activeDay, busy, holidays, connected, onPick
   );
 }
 
-function Holidays({ upcoming, isHR, onUpload }) {
-  const fileRef = useRef(null);
-  const [uploading, setUploading] = useState(false);
-  const [status, setStatus] = useState({ ok: true, text: "" });
-
-  async function pick(e) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // allow picking the same file again
-    if (!file) return;
-    setUploading(true);
-    setStatus({ ok: true, text: "" });
-    try {
-      const res = await onUpload(file);
-      setStatus({ ok: true, text: `${res.count} holidays loaded for ${res.years.join(", ")}.` });
-    } catch (err) {
-      setStatus({ ok: false, text: err.message });
-    } finally {
-      setUploading(false);
-    }
-  }
-
+function Holidays({ upcoming, isHR }) {
   return (
     <section className="holidays" aria-label="Company holidays">
       <div className="rail-label">Upcoming holidays</div>
@@ -534,17 +508,7 @@ function Holidays({ upcoming, isHR, onUpload }) {
       ) : (
         <p className="holiday-empty">No upcoming holidays on the list.</p>
       )}
-      {isHR && (
-        <div className="holiday-upload">
-          <input ref={fileRef} type="file" accept=".pdf,.xlsx,.csv" hidden onChange={pick} />
-          <button type="button" className="btn btn-quiet btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-            <Icon name="plus" />
-            <span>{uploading ? "Reading the list…" : "Upload holiday list"}</span>
-          </button>
-          <p className="holiday-help">PDF, Excel or CSV. Replaces the holidays for the years in the file.</p>
-          {status.text && <p className={`holiday-status${status.ok ? "" : " is-error"}`} role="status">{status.text}</p>}
-        </div>
-      )}
+      {isHR && <p className="holiday-help">To change the list, upload it in Crew, under Admin.</p>}
     </section>
   );
 }

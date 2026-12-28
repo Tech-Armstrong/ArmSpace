@@ -24,7 +24,7 @@ const marked = (m, stage) => (m?.deliverables || []).filter((d) => !d.done && d.
 const firstOf = (name) => (name || "").split(" ")[0];
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
+export default function Dashboard({ onSwitchUser, preview = false, onBack, onOpenCrew, crewWaiting = 0 }) {
   const [data, setData] = useState({ loading: true, error: "" });
   const today = todayIso();
   const thisWeek = mondayOf(today);
@@ -60,6 +60,12 @@ export default function Dashboard({ onSwitchUser, preview = false, onBack }) {
       <header className="dash-top">
         <Brand size="sm" />
         <span className="dash-top-gap" />
+        {onOpenCrew && (
+          <button className="btn btn-quiet btn-sm dash-crew" type="button" onClick={onOpenCrew}>
+            <Icon name="users" /><span>Crew</span>
+            {crewWaiting > 0 && <span className="crew-badge">{crewWaiting}</span>}
+          </button>
+        )}
         <button className="icon-btn" type="button" aria-label="Refresh" title="Refresh" onClick={load} disabled={data.loading}>
           <Icon name="refresh" />
         </button>

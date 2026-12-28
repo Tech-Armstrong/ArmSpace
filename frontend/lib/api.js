@@ -73,6 +73,21 @@ async function retry(call, times) {
   }
 }
 
+/** Like retry, but keeps trying for up to `ms` (default 3 minutes): long enough for the server to come back after a
+ * deploy restarts it, so a remembered sign-in isn't sent to the sign-in screen just because the server was down. */
+async function retryFor(call, ms = 180000) {
+  const until = Date.now() + ms;
+  for (let i = 1; ; i++) {
+    try {
+      return await call();
+    } catch (e) {
+      const retryable = e.timeout || e.serverDown || /reach the server/.test(e.message);
+      if (!retryable || Date.now() >= until) throw e;
+      await sleep(Math.min(1000 * i, 5000));
+    }
+  }
+}
+
 /** `start` is {status: "working", job_id}: ask the server every 2 s until the Turn is ready (max 20 minutes). */
 async function waitForTurn(sessionId, start) {
   if (start.status !== "working") return start; // already a Turn
@@ -106,15 +121,18 @@ function managerBody(m) {
 
 export const api = {
   // Sign-in calls are retried when a cold server is slow, so the page never sits on "Checking your sign-in…".
-  me: () => retry(() => get("/api/me", 15000), 3),
+  me: () => retryFor(() => get("/api/me", 15000)),
   // -> { status: "sign_in" | "connect", user_id, steps } | { status: "choose_role", roles } | { status: "choose_manager" }
   //    | { status: "ready", session_id, user_id, role, has_manager, manager_email, eod_to }
   // manager: { has_manager, manager_email } from "Do you have a reporting manager?" (Cc on EOD reports)
   // person: their name, on a shared team login (e.g. techops@…): the server gives them their own account on it
-  startSession: (userId, role, manager, person) =>
-    retry(() => post("/api/session", {
+  // patient: resuming a remembered sign-in on page load, so wait out a server restart instead of failing
+  startSession: (userId, role, manager, person, patient = false) => {
+    const call = () => post("/api/session", {
       user_id: userId, role: role || null, ...managerBody(manager), ...(person ? { person } : {}),
-    }, 45000), 4),
+    }, 45000);
+    return patient ? retryFor(call) : retry(call, 4);
+  },
   connect: (userId, toolkit, role, manager) =>
     post("/api/connect", { user_id: userId, toolkit, role: role || null, ...managerBody(manager), remember: rememberMe() }),
   setManager: (manager) => post("/api/manager", managerBody(manager)),
@@ -124,6 +142,25 @@ export const api = {
   setLeave: (date, on, end) => post("/api/leave", { date, on, end: end || null }),
   holidays: (start, end) => get(`/api/holidays?start=${start}&end=${end}`),
   // HR only. -> { count, years, file, holidays: [{ date, name }] }
+  // ---------- Crew (people: details, leave, approvals, directory) ----------
+  crewMe: () => getStrict("/api/crew/me", 30000),
+  crewSummary: () => getStrict("/api/crew/summary", 30000),
+  crewNotices: () => getStrict("/api/crew/notices", 30000),
+  crewSaveProfile: (changes) => post("/api/crew/me/profile", { changes }, 30000, "PUT"),
+  crewLeaveCount: (start, end, halfDay) =>
+    getStrict(`/api/crew/leave/count?start=${start}${end ? `&end=${end}` : ""}${halfDay ? `&half_day=${halfDay}` : ""}`, 20000),
+  crewApply: (req) => post("/api/crew/leave", req, 30000),
+  crewCancel: (id) => post(`/api/crew/leave/${encodeURIComponent(id)}/cancel`, {}, 30000),
+  crewDecide: (id, approve, note) => post(`/api/crew/leave/${encodeURIComponent(id)}/decide`, { approve, note }, 30000),
+  crewTeam: () => getStrict("/api/crew/team", 30000),
+  crewCalendar: (start, end) => getStrict(`/api/crew/calendar?start=${start}&end=${end}`, 30000),
+  crewDirectory: () => getStrict("/api/crew/directory", 30000),
+  crewAdminPeople: () => getStrict("/api/crew/admin/people", 30000),
+  crewAdminSave: (person, changes) => post(`/api/crew/admin/people/${encodeURIComponent(person)}`, { changes }, 30000, "PUT"),
+  crewAdminRequests: (start, end, status) =>
+    getStrict(`/api/crew/admin/requests?${new URLSearchParams(Object.entries({ start, end, status }).filter(([, v]) => v))}`, 30000),
+  crewSaveSettings: (settings) => post("/api/crew/settings", settings, 30000, "PUT"),
+  crewReportUrl: (on) => `/api/crew/admin/report.csv${on ? `?on=${on}` : ""}`,
   uploadHolidays: async (file) => {
     const form = new FormData();
     form.append("file", file);

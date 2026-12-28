@@ -327,6 +327,50 @@ github_commits = Table(
 )
 
 
+# ---------- Crew (people: personal details, leave requests and approvals), see crew.py ----------
+# One row per person: their details as one JSON document (personal, contact, emergency, bank/ID, and the job
+# fields HR keeps). Readable by the person and HR only; the directory shows a few work fields of it.
+crew_profiles = Table(
+    "crew_profiles", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("data", UText, nullable=False),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
+    Column("updated_by", Email),
+    mysql_charset="utf8mb4",
+)
+
+# A leave request and what happened to it. status: pending | approved | rejected | cancelled. halves: the working
+# days it takes, in half days (a half day = 1), so no fractions are stored. approver: who it was sent to.
+leave_requests = Table(
+    "leave_requests", metadata,
+    Column("id", Str(36), primary_key=True),
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("leave_type", Str(40), nullable=False),
+    Column("start_date", Day, nullable=False),
+    Column("end_date", Day, nullable=False),
+    Column("half_day", Str(10)),  # None | "first" | "second" (one-day requests only)
+    Column("halves", Integer, nullable=False),
+    Column("reason", UText),
+    Column("status", Str(12), nullable=False, index=True),
+    Column("approver", Email),
+    Column("decided_by", Email),
+    Column("decided_at", Stamp),
+    Column("note", UText),  # the approver's comment
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
+# Company-wide Crew settings HR changes (leave types and yearly quotas, weekly offs, when the leave year starts).
+crew_settings = Table(
+    "crew_settings", metadata,
+    Column("key", Str(64), primary_key=True),
+    Column("value", UText, nullable=False),  # JSON
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
+    Column("updated_by", Email),
+    mysql_charset="utf8mb4",
+)
+
+
 def backend() -> str:
     """'url' (DATABASE_URL set), 'azuresql' (Azure SQL Database), 'd1' (Cloudflare D1) or 'mysql' (default)."""
     if os.getenv("DATABASE_URL"):

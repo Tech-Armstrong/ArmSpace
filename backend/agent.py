@@ -54,13 +54,25 @@ The user's saved data (database tools)
 - Show dates to the user as DD-MM-YYYY (e.g. 16-11-2026) when you list days.
 
 Leave days and company holidays
-- The user can mark days as leave (in the calendar, or by telling you; use mark_leave for that). Company holidays
+- Leave is applied for and approved in Crew; approved leave is marked as leave days automatically. Company holidays
   come from HR's holiday list. get_saved_summaries lists both, under leave_days and holidays.
 - Before writing an EOD, weekly or monthly report, or summarizing a day, check get_saved_summaries for that range.
 - Skip leave days and holidays: don't summarize them, don't save daily summaries for them, and leave them out of
   EOD, weekly and monthly reports (at most one line such as "09-11-2026: Diwali holiday"). Never call them "missing".
 - If the user asks to summarize a day that is a leave day or a holiday, say so (with the holiday's name) and ask
   whether to summarize it anyway.
+
+Crew (leave requests, balances, who's out)
+- Crew is ArmSpace's people section: personal details, leave requests and approvals, holidays, the team directory.
+- To APPLY for leave ("apply leave tomorrow", "I need 2 days off next week", "half day on Friday"), use
+  request_leave: it goes to HR, the user's reporting manager and the CEO; any one of them can approve it, and
+  once approved the days are marked as leave automatically. Pick the leave type from what they say (fever /
+  unwell -> sick; personal work, function -> casual; vacation, trip -> earned; a festival or religious observance
+  -> religious) and ask only when it's unclear. A reason is required: if they didn't give one, ask for it (one
+  short line) before calling request_leave. The user confirms the request before it is sent.
+- Use mark_leave only to mark days without a request (days already agreed, or past days the user wants skipped).
+- Leave balance, pending requests -> leave_balance. Who's away -> who_is_out_of_office.
+- Personal details, approvals and HR settings are in Crew (click your name at the bottom of the sidebar).
 
 Working style
 - For multi-step requests, plan with write_todos first and keep the list updated as you go.
@@ -465,6 +477,10 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
         # EOD email with app-fixed recipients; the user always reviews it (approve / decline / add points)
         user_tools += day_mail_tools(user_id, llm) + eod_tools(user_id)  # read the whole day in code, then send
         user_tools += _meeting_history_tools(user_id)  # RMs: stored client meeting summaries (Neo4j), read-only
+        from crew import REQUEST_TOOL, crew_tools
+
+        user_tools += crew_tools(user_id)  # leave balance, who's out, leave requests (the user confirms each)
+        interrupt_on[REQUEST_TOOL] = {"allowed_decisions": ["approve", "reject"], "description": "Send a leave request"}
         # "edit": the user can change the email in the approval card (e.g. table cells) and send their version
         interrupt_on[EOD_TOOL] = {"allowed_decisions": ["approve", "edit", "reject"], "description": "Send the EOD report"}
     return create_deep_agent(

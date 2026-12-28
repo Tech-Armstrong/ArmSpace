@@ -296,6 +296,32 @@ To bring one account's data into another, run `python backend/accounts.py move <
 
 EODs, the Daily Work Report, Claude Code uploads (connect Claude Code once per person) and Workbench lists are kept per person, and EODs are signed with the person's name.
 
+## The dashboard and moving between sections
+
+After sign-in, ArmSpace opens on the **dashboard** (`frontend/components/Home.jsx`): a greeting with one line on what needs you today (leave requests to approve, who's out, your next leave), a tile for every section the person has (Meetings, EOD, Client Tracker for RMs, Workbench for the Tech & Automation team, Crew) with its status and quick actions ("Write today's EOD" opens EOD and starts the report), and a **Today** column: requests waiting, who's out, your leave balance, the next holiday and quick actions. Clicking your name (top right) opens your details in Crew.
+
+Inside any section the sidebar starts with **Dashboard** (back to the dashboard; each section keeps its conversation) and a row of section icons to jump straight to another one. The name at the bottom of the sidebar opens **My details** in Crew.
+
+## Crew (people: details, leave, approvals)
+
+Crew (`backend/crew.py`, `frontend/components/Crew.jsx`, `CrewPeople.jsx`) is the people section, for everyone:
+
+- **Overview**: leave balances for the leave year, your upcoming leave, who's out today, holidays ahead, and reminders (requests waiting for you, details still missing).
+- **Leave**: apply (type, dates, full day or first / second half, reason). The working days are counted as you pick (weekly offs and company holidays don't count, and are listed), and a request over the balance can't be sent. Every request goes to **HR, the person's reporting manager and the CEO** together. Any one of them can approve or decline; the first decision counts, and the person and the other approvers get a pop-up saying who decided. Pending requests and approved leave that hasn't started can be cancelled.
+- **Calendar**: the month, with everyone's approved leave, holidays and weekly offs (pending leave too, for your own team).
+- **My details**: personal, contact, emergency contact, education (highest qualification, degree, college, year of passing, grade, certifications), insurance (provider, policy number, sum insured, valid till, nominee), bank and ID (PAN, Aadhaar and account number shown masked, with Show). Only the person and HR see them; HR keeps the job fields (employee ID, designation, department, date of joining, location, employment type). Your full name here becomes the name on your EODs.
+- **Directory**: everyone's name, role, designation, department, email and manager, and who is on leave today.
+- **Approvals** (HR, reporting managers and the CEO, via the Crew button on the CEO dashboard): requests waiting, with an optional note, approve or decline; the team's balances; recent decisions.
+- **Admin** (Human Resources only): everyone's details and per-person leave quotas, all leave requests (approve, decline, cancel approved leave), the **leave policy** (leave types with days a year, blank = no limit, and whether half days are allowed; weekly offs; the month the leave year starts; defaults Casual 12, Sick 6, Earned 15, Religious 3, Saturday and Sunday off, January to December), the holiday list upload, and a leave report (CSV).
+
+Approved leave marks those working days as leave days, so summaries and EODs skip them exactly as leave marked in chat. Balances count only requests made in Crew.
+
+**Pop-ups at sign-in** (`CrewNotices.jsx`, `GET /api/crew/notices`): when someone opens ArmSpace, a friendly card tells a manager who in their team has applied for leave and who is on leave today or in the next 3 days ("Priya Shah is on leave today, back on Wed 30 Dec."), tells approvers about requests waiting for them, and tells the person when their own request was approved or declined. Each note shows once on that device.
+
+**In chat**: "apply leave tomorrow, fever", "how many leave days do I have?", "who's out this week?" use the assistant's `request_leave` (the user confirms the request in a card before it is sent), `leave_balance` and `who_is_out_of_office`.
+
+Tables: `crew_profiles` (one JSON document per person), `leave_requests`, `crew_settings`. API: `/api/crew/me`, `/summary`, `/notices`, `/me/profile`, `/leave` (apply, `/count`, `/{id}/cancel`, `/{id}/decide`), `/team`, `/calendar`, `/directory`, and for HR `/admin/people`, `/admin/requests`, `/settings`, `/admin/report.csv`.
+
 ## CEO dashboard
 The CEO's address is listed in `CEO_EMAILS` (`backend/.env`, comma separated, e.g. `manju@armstrong-cap.com`). Typing it on the sign-in screen asks nothing else: no role, no reporting manager. After Google sign-in (the same identity check as everyone else) the account gets the role *CEO*, which can't be picked by anyone else, and opens straight on a read-only dashboard of the Tech & Automation team instead of the workspaces:
 - **The week** (Monday to Sunday; arrows for earlier weeks): projects in progress, and the deliverables in progress, overdue and delivered that week, read from each deliverable's history (the same as the Workbench's Sprints view), with who and which project.
@@ -383,16 +409,16 @@ How rows get filled:
 In chat people can also ask "how was November?" (answered from saved summaries first) or "consolidate this month".
 
 ### Leave days
-People can mark days they were (or will be) on leave:
-- **In the left rail**: hover a day and click **Leave** (click **×** to undo). For any other date, including future ones, pick it under **Another date** and click **Mark as leave**.
-- **In chat**: "I'm on leave 22 to 26 Dec" or "I wasn't off on the 14th". The assistant uses its `mark_leave` tool.
+Leave days come from:
+- **Crew**: apply for leave there; once it's approved, those working days are marked as leave. The EOD rail shows them as **On leave** and skips them.
+- **Chat**: "I wasn't off on the 14th" or past days that need skipping without a request. The assistant uses its `mark_leave` tool.
 
 Leave days are stored in `leave_days` and skipped everywhere: they can't be summarized from the rail, the nightly job doesn't summarize them, EOD and weekly reports leave them out, and the monthly summary doesn't count them as missing (it lists them in one line at the end). If you ask about a leave day directly, the assistant says it's marked as leave and asks whether to summarize it anyway.
 
 ### Company holidays
 One holiday list for the whole company, in the `holidays` table.
 - **From the `backend/holidays/` folder**: every PDF, Excel (.xlsx) or CSV file in it is read when the server starts (oldest first, so the newest file for a year wins). The 2026 list is already there.
-- **HR upload**: people whose role is **Human Resources** get an **Upload holiday list** button under *Upcoming holidays* in the left rail. The file is read straight away, replaces the holidays for the years it covers, and is saved into `backend/holidays/`. Other roles can't upload: the server checks the role, not just the UI.
+- **HR upload**: people whose role is **Human Resources** upload it in **Crew → Admin → Holidays & reports** (the EOD rail only lists the upcoming holidays). The file is read straight away, replaces the holidays for the years it covers, and is saved into `backend/holidays/`. Other roles can't upload: the server checks the role, not just the UI.
 - **File format**: one holiday per line or row with a date and a name, e.g. `16 February 2026 Monday Maha Shivaratri`, `16-02-2026, Maha Shivaratri` or `2026-02-16,Maha Shivaratri`. Numeric dates are read day first.
 
 Holidays show in the calendar with their name, can't be summarized, and are skipped like leave days: no nightly summary, not part of EOD, weekly or monthly reports, and never counted as missing. The monthly summary lists them in one line. Everyone sees the next few holidays in the rail. To keep the files elsewhere, set `HOLIDAYS_DIR`.

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { buildUpdateRequest } from "./AddMore";
 import Confirm from "./Confirm";
+import Crew from "./Crew";
+import CrewNotices from "./CrewNotices";
 import Home from "./Home";
 import Dashboard from "./Dashboard";
 import Workbench from "./Workbench";
@@ -14,7 +16,7 @@ import SignIn, { CEO_ROLE, EMPTY_MANAGER, ROLES } from "./SignIn";
 import { api } from "@/lib/api";
 import { autoGrow, clockTime, formatDate, fromIso, isoDate, istWall, storage, todayIso, uid } from "@/lib/utils";
 
-const PAGE_MODES = new Set(["tracker", "workbench"]); // workspaces that are pages, not conversations
+const PAGE_MODES = new Set(["tracker", "workbench", "crew"]); // workspaces that are pages, not conversations
 const DEFAULT_SUB = "India time · dates without a year mean this year";
 const MEETINGS_SUB = "Your Granola meetings · India time";
 // The "Write today's EOD" button: what the chat shows, and what the assistant receives.
@@ -56,6 +58,12 @@ export default function App() {
   const [trackerOpened, setTrackerOpened] = useState(false); // keep the tracker page loaded once it has been opened
   const [pendingMode, setPendingMode] = useState(null); // workspace to reopen after connecting an app
   const [connecting, setConnecting] = useState(false);
+  // Crew (people): which page is open, the summary for the Home strip and sidebar badges, the CEO's Crew page
+  const [crewTab, setCrewTab] = useState("leave");
+  const [crewInfo, setCrewInfo] = useState(null);
+  const [ceoCrew, setCeoCrew] = useState(false);
+  const opened = useRef(false); // a workspace has been opened once (the sign-in session goes to the first one)
+  const [pendingEod, setPendingEod] = useState(false); // "Write today's EOD" on the dashboard: write it once EOD is open
 
   // conversation
   const [items, setItems] = useState([]); // { id, kind: "ask" | "reply" | "confirm" | "error", ... }
@@ -93,11 +101,11 @@ export default function App() {
 
   // ---------- sign in ----------
   /** Ask the server where this email stands and move to the matching step. Returns true when the app is ready. */
-  const signIn = useCallback(async (email, { keepError = false, role: chosen, manager: mgr, person: who } = {}) => {
+  const signIn = useCallback(async (email, { keepError = false, role: chosen, manager: mgr, person: who, patient = false } = {}) => {
     setSigningIn(true);
     if (!keepError) setSigninError("");
     try {
-      const res = await api.startSession(email, chosen, mgr, who || storage.get("person") || "");
+      const res = await api.startSession(email, chosen, mgr, who || storage.get("person") || "", patient);
       if (res.status === "choose_name") { // the shared login without a name: ask for it on the first screen
         setUserId(res.user_id);
         setSigninStep("email");
@@ -201,7 +209,7 @@ export default function App() {
       } catch { /* server down: show the email step */ }
       const email = me || typed;
       setUserId(email);
-      if (email && (me || err)) await signIn(email, { keepError: Boolean(err) });
+      if (email && (me || err)) await signIn(email, { keepError: Boolean(err), patient: Boolean(me) });
       else setSigninStep("email");
     })();
   }, [signIn]);
@@ -250,10 +258,10 @@ export default function App() {
     if (next === "workbench" && !isTech) return; // the Workbench is for Tech & Automation only
     const prev = modeRef.current;
     const chat = !PAGE_MODES.has(next); // tracker and workbench are their own pages: no conversation, no session
-    if (!prev) {
+    if (!prev && !opened.current) {
       // the session made at sign-in goes to the first chat workspace opened
       sessions.current[chat ? next : "eod"] = Promise.resolve(sessionRef.current);
-    } else if (!PAGE_MODES.has(prev)) {
+    } else if (prev && !PAGE_MODES.has(prev)) {
       views.current[prev] = { items, topic, activeDay };
     }
     if (chat) {
@@ -265,8 +273,19 @@ export default function App() {
     } else {
       if (next === "tracker") setTrackerOpened(true);
     }
+    opened.current = true;
     modeRef.current = next;
     setMode(next);
+    setRailOpen(false);
+  }
+
+  /** Back to the dashboard from any section; each conversation is kept for when its section opens again. */
+  function goDashboard() {
+    if (busyRef.current) return;
+    const prev = modeRef.current;
+    if (prev && !PAGE_MODES.has(prev)) views.current[prev] = { items, topic, activeDay };
+    modeRef.current = null;
+    setMode(null);
     setRailOpen(false);
   }
 
@@ -280,6 +299,33 @@ export default function App() {
     setTopic(freshTopic(modeRef.current));
     setRailOpen(false);
   }
+
+  /** Crew: open it on a page (from the name at the bottom of the sidebar, the Home strip or a pop-up). */
+  function openCrew(tab = "leave") {
+    setCrewTab(tab);
+    if (role === CEO_ROLE) { setCeoCrew(true); return; }
+    if (modeRef.current !== "crew") openMode("crew");
+    setRailOpen(false);
+  }
+
+  /** The dashboard's "Write today's EOD": open EOD, then write it once its session is there. */
+  function writeEodFromDashboard() {
+    openMode("eod");
+    setPendingEod(true);
+  }
+
+  const loadCrewInfo = useCallback(() => {
+    api.crewSummary().then(setCrewInfo).catch(() => {});
+  }, []);
+  useEffect(() => { if (sessionId) loadCrewInfo(); }, [sessionId, loadCrewInfo]);
+
+  useEffect(() => {
+    if (pendingEod && mode === "eod" && sessionId && !busyRef.current) {
+      setPendingEod(false);
+      writeEod();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingEod, mode, sessionId]);
 
   // Back from connecting an app: reopen that workspace once the session is ready.
   useEffect(() => {
@@ -522,25 +568,6 @@ export default function App() {
     return res;
   }
 
-  async function toggleLeave(iso, on) {
-    setLeaveDays((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(iso); else next.delete(iso);
-      return next;
-    });
-    try {
-      await api.setLeave(iso, on);
-      const label = formatDate(fromIso(iso), { day: "numeric", month: "short" });
-      toast(on ? `${label} marked as leave` : `${label} is no longer leave`);
-    } catch (e) {
-      setLeaveDays((prev) => {  // undo on failure
-        const next = new Set(prev);
-        if (on) next.delete(iso); else next.add(iso);
-        return next;
-      });
-      toast(e.message);
-    }
-  }
 
   // ---------- effects ----------
   useEffect(() => {
@@ -604,11 +631,19 @@ export default function App() {
   const meetings = mode === "meetings";
   const tracker = mode === "tracker";
   const workbench = mode === "workbench";
+  const crewMode = mode === "crew";
 
-  if (role === CEO_ROLE) { // the CEO: their dashboard of the team's updates, nothing else
+  const notices = sessionId && <CrewNotices userId={userId} onOpen={openCrew} />;
+
+  if (role === CEO_ROLE) { // the CEO: their dashboard of the team's updates, and Crew (their reports' leave)
     return (
       <>
-        <Dashboard userId={userId} onSwitchUser={switchUser} />
+        {ceoCrew
+          ? <main className="stage stage-crew is-standalone" aria-label="Crew">
+              <Crew tab={crewTab} onTab={setCrewTab} standalone onBack={() => setCeoCrew(false)} onChanged={loadCrewInfo} toast={toast} />
+            </main>
+          : <Dashboard userId={userId} onSwitchUser={switchUser} onOpenCrew={() => openCrew("leave")} crewWaiting={crewInfo?.pending_for_me || 0} />}
+        {notices}
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </>
     );
@@ -627,7 +662,9 @@ export default function App() {
     return (
       <>
         <Home userId={userId} granola={granola} showTracker={isRM} showWorkbench={isTech} onPick={openMode} onSwitchUser={switchUser}
-          onPreviewDashboard={dashPreview ? () => setPreviewing(true) : null} />
+          onPreviewDashboard={dashPreview ? () => setPreviewing(true) : null} crew={crewInfo} onOpenCrew={openCrew}
+          role={role} onWriteEod={writeEodFromDashboard} />
+        {notices}
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </>
     );
@@ -645,9 +682,7 @@ export default function App() {
           onTeam={isTech}
           activeDay={activeDay}
           leaveDays={leaveDays}
-          onToggleLeave={toggleLeave}
           holidays={holidays}
-          onUploadHolidays={uploadHolidays}
           manager={manager}
           eod={eod}
           onSetManager={saveManager}
@@ -669,10 +704,14 @@ export default function App() {
           onSwitchUser={switchUser}
           apps={apps}
           onConnectApp={connectOptionalApp}
+          crewTab={crewTab}
+          crewInfo={crewInfo}
+          onOpenCrew={openCrew}
+          onDashboard={goDashboard}
         />
         <div className="scrim" onClick={() => setRailOpen(false)} />
 
-        <main className="stage" hidden={tracker || workbench}>
+        <main className="stage" hidden={tracker || workbench || crewMode}>
           <header className="stage-head">
             <button className="icon-btn only-narrow" type="button" aria-label="Open days" onClick={() => setRailOpen(true)}>
               <Icon name="menu" />
@@ -777,6 +816,13 @@ export default function App() {
           </form>
         </main>
 
+        {crewMode && (
+          <main className="stage stage-crew" aria-label="Crew">
+            <Crew tab={crewTab} onTab={setCrewTab} onMenu={() => setRailOpen(true)} onChanged={loadCrewInfo}
+              onUploadHolidays={role === "Human Resources" ? uploadHolidays : null} toast={toast} />
+          </main>
+        )}
+
         {workbench && (
           <main className="stage stage-workbench" aria-label="Workbench">
             <Workbench onMenu={() => setRailOpen(true)} />
@@ -797,6 +843,7 @@ export default function App() {
         )}
 
       </div>
+      {notices}
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </>
   );

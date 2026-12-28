@@ -202,7 +202,7 @@ function toSvg(d, title) {
   const v = (name, alt) => css.getPropertyValue(name).trim() || alt;
   const c = { bg: v("--paper", "#f3f6f9"), card: v("--raised", "#fff"), ink: v("--ink", "#16202a"), ink3: v("--ink-3", "#728291"),
     rule: v("--rule-strong", "#cfd8e1"), lane: v("--sheet", "#fbfcfd") };
-  const font = "IBM Plex Sans, Segoe UI, system-ui, sans-serif";
+  const font = "Plus Jakarta Sans Variable, Segoe UI, system-ui, sans-serif";
   const b = bounds(d.nodes);
   const pad = 48, top = 90;
   const ox = pad - b.x, oy = top - b.y;

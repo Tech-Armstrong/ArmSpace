@@ -39,6 +39,8 @@ MOVE = {
     "tracker_events": None,
     "meeting_metadata": ["source_meeting_id"],
     "work_reports": [],
+    "crew_profiles": [],
+    "leave_requests": None,
 }
 NEWER = ("updated_at", "processed_at", "uploaded_at", "last_at", "created_at")  # which of two clashing rows is newer
 

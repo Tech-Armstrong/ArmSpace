@@ -55,6 +55,7 @@ import auth
 import claude_code
 import company_holidays
 import composio_setup as cs
+import crew
 import db
 import eod
 import memory
@@ -174,6 +175,7 @@ def run_turn(s: dict, payload) -> dict:
                 "description": r.get("description") or "",
                 # The individual app actions (e.g. GMAIL_SEND_EMAIL + its arguments) for a readable card.
                 "actions": eod.preview(s["user_id"], r.get("args") or {}) if r["name"] == eod.TOOL_NAME
+                else crew.preview(s["user_id"], r.get("args") or {}) if r["name"] == crew.REQUEST_TOOL
                 else pending_writes({"name": r["name"], "args": r.get("args") or {}}),
             }
             for i in interrupts
@@ -1135,6 +1137,169 @@ async def upload_holidays(request: Request, file: UploadFile = File(...)):
         "file": f"holidays/{stored.name}",
         "holidays": [{"date": d.isoformat(), "name": n} for d, n in items],
     }
+
+
+# ---------- Crew: personal details, leave requests and approvals, who's out, directory (see crew.py) ----------
+class CrewProfileIn(BaseModel):
+    changes: dict
+
+
+class LeaveRequestIn(BaseModel):
+    type: str
+    start: str
+    end: str | None = None
+    half_day: str | None = None
+    reason: str = ""
+
+
+class LeaveDecisionIn(BaseModel):
+    approve: bool
+    note: str = ""
+
+
+class CrewSettingsIn(BaseModel):
+    leave_types: list[dict] | None = None
+    weekly_off: list[int] | None = None
+    year_start_month: int | None = None
+
+
+def _crew_user(request: Request) -> str:
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    return user_id
+
+
+async def _crew_call(fn, *args):
+    """Run a crew function; its readable errors become 400 / 403 / 404."""
+    try:
+        return await run_in_threadpool(fn, *args)
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+async def _crew_hr(request: Request) -> str:
+    user_id = _crew_user(request)
+    if not await run_in_threadpool(crew.is_hr, user_id):
+        raise HTTPException(403, "Only Human Resources can open this.")
+    return user_id
+
+
+@app.get("/api/crew/me")
+async def crew_me(request: Request):
+    """The signed-in person's Crew: profile, field list, leave balances and requests, settings, approver."""
+    return await _crew_call(crew.me, _crew_user(request))
+
+
+@app.get("/api/crew/summary")
+async def crew_summary(request: Request):
+    """For the Home strip and the sidebar: leave left, next holiday, who's out today, requests waiting."""
+    return await _crew_call(crew.summary, _crew_user(request))
+
+
+@app.get("/api/crew/notices")
+async def crew_notices(request: Request):
+    """Pop-up notes at sign-in: team members on leave (managers), requests waiting, decisions on my requests."""
+    return {"notices": await _crew_call(crew.notices, _crew_user(request))}
+
+
+@app.put("/api/crew/me/profile")
+async def crew_save_profile(body: CrewProfileIn, request: Request):
+    user_id = _crew_user(request)
+    return {"profile": await _crew_call(crew.save_profile, user_id, body.changes, user_id)}
+
+
+@app.get("/api/crew/leave/count")
+async def crew_leave_count(request: Request, start: str, end: str | None = None, half_day: str | None = None):
+    """Working days a request would take (weekly offs and holidays left out)."""
+    _crew_user(request)
+    a = _iso(start)
+    b = _iso(end) if end else a
+    if b < a or (b - a).days >= crew.MAX_DAYS:
+        return {"halves": 0, "days": 0, "working_days": [], "skipped": []}
+    return await _crew_call(crew.count, a, b, half_day or None)
+
+
+@app.post("/api/crew/leave")
+async def crew_apply(body: LeaveRequestIn, request: Request):
+    user_id = _crew_user(request)
+    return await _crew_call(crew.apply, user_id, body.type, body.start, body.end, body.half_day, body.reason)
+
+
+@app.post("/api/crew/leave/{req_id}/cancel")
+async def crew_cancel(req_id: str, request: Request):
+    return await _crew_call(crew.cancel, _crew_user(request), req_id)
+
+
+@app.post("/api/crew/leave/{req_id}/decide")
+async def crew_decide(req_id: str, body: LeaveDecisionIn, request: Request):
+    return await _crew_call(crew.decide, _crew_user(request), req_id, body.approve, body.note)
+
+
+@app.get("/api/crew/team")
+async def crew_team(request: Request):
+    """Requests waiting for the signed-in manager (or HR), recent decisions, and their people's balances."""
+    return await _crew_call(crew.team, _crew_user(request))
+
+
+@app.get("/api/crew/calendar")
+async def crew_calendar(request: Request, start: str, end: str):
+    user_id = _crew_user(request)
+    a, b = _iso(start), _iso(end)
+    if b < a or (b - a).days > 62:
+        raise HTTPException(400, "Ask for at most two months at a time.")
+    out = await _crew_call(crew.who_is_out, a, b, user_id)
+    hol = await run_in_threadpool(company_holidays.get, a, b)
+    conf = await run_in_threadpool(crew.settings)
+    return {"out": out, "holidays": [{"date": h["date"].isoformat(), "name": h["name"]} for h in hol],
+            "weekly_off": conf["weekly_off"]}
+
+
+@app.get("/api/crew/directory")
+async def crew_directory(request: Request):
+    return {"people": await _crew_call(crew.directory, _crew_user(request))}
+
+
+@app.get("/api/crew/admin/people")
+async def crew_admin_people(request: Request):
+    await _crew_hr(request)
+    return {"people": await _crew_call(crew.admin_people), **crew.fields(), "settings": await run_in_threadpool(crew.settings)}
+
+
+@app.put("/api/crew/admin/people/{person:path}")
+async def crew_admin_save(person: str, body: CrewProfileIn, request: Request):
+    user_id = await _crew_hr(request)
+    target = auth.normalize_email(person)
+    if not target:
+        raise HTTPException(400, "Unknown person.")
+    return {"profile": await _crew_call(crew.save_profile, target, body.changes, user_id)}
+
+
+@app.get("/api/crew/admin/requests")
+async def crew_admin_requests(request: Request, start: str | None = None, end: str | None = None, status: str | None = None):
+    await _crew_hr(request)
+    rows = await _crew_call(crew.requests, None, [status] if status else None,
+                            _iso(start) if start else None, _iso(end) if end else None)
+    names = {p["id"]: p["name"] for p in await run_in_threadpool(crew.people)}
+    return {"requests": [{**r, "name": names.get(r["user_id"], r["user_id"])} for r in rows]}
+
+
+@app.put("/api/crew/settings")
+async def crew_save_settings(body: CrewSettingsIn, request: Request):
+    user_id = await _crew_hr(request)
+    return {"settings": await _crew_call(crew.save_settings, user_id, body.model_dump(exclude_none=True))}
+
+
+@app.get("/api/crew/admin/report.csv")
+async def crew_report(request: Request, on: str | None = None):
+    await _crew_hr(request)
+    text = await _crew_call(crew.report_csv, _iso(on) if on else None)
+    return Response(text, media_type="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=Leave_report_{datetime.now(TZ):%Y-%m-%d}.csv"})
 
 
 # ---------- attachments for the next EOD email (added in the approval card) ----------
