@@ -8,6 +8,8 @@ Sign-in (see auth.py): email -> Composio's Google sign-in -> we check the Gmail 
                                                               {status: "ready", session_id, user_id}
     POST /api/connect   {user_id, toolkit}                 -> {redirect_url}   (Composio's hosted sign-in)
     GET  /api/auth/callback?state=...                      <- Composio sends the browser back here
+    GET  /api/google/callback?state=...&code=...           <- Google sends the browser back here (Sign in with
+                                                              Google, when GOOGLE_CLIENT_ID is set; see google_signin.py)
     POST /api/logout
     POST /api/manager   {has_manager, manager_email}       -> reporting manager (Cc on EOD reports)
 
@@ -58,6 +60,7 @@ import composio_setup as cs
 import crew
 import db
 import eod
+import google_signin
 import memory
 import clients
 import summaries
@@ -288,6 +291,7 @@ async def me(request: Request, response: Response):
     info = await run_in_threadpool(_eod_info, user_id) if user_id else eod.fixed_recipients()
     return {"user_id": user_id, "role": role, "roles": db.ROLES, "started_at": STARTED_AT,
             "shared_logins": auth.shared_logins(), "shared_people": auth.team_emails(), "leaders": auth.leaders(),
+            "google_signin": google_signin.enabled(),
             "dashboard_preview": bool(user_id) and auth.dashboard_preview()
             and await run_in_threadpool(workbench.is_member, user_id), **info}
 
@@ -442,8 +446,15 @@ async def connect(body: ConnectIn, request: Request):
         raise HTTPException(403, "That app isn't available for your role.")
     if toolkit != VERIFY_TOOLKIT and current_user(request) != user_id:
         raise HTTPException(401, "Sign in with Google first.")
-    state = auth.new_pending(user_id, toolkit, body.role, _manager_answer(user_id, body.has_manager, body.manager_email),
-                             body.remember)
+    manager = _manager_answer(user_id, body.has_manager, body.manager_email)
+    if toolkit == VERIFY_TOOLKIT and current_user(request) != user_id and google_signin.enabled():
+        # Sign in with Google itself (name and email only). Gmail is connected through Composio afterwards.
+        state = auth.new_pending(user_id, "google", body.role, manager, body.remember)
+        nonce, redirect_uri = google_signin.new_nonce(), f"{app_base_url(request)}{google_signin.CALLBACK_PATH}"
+        auth.update_pending(state, nonce=nonce, redirect_uri=redirect_uri)
+        hint = user_id if user_id in auth.mailboxes(user_id) else sorted(auth.mailboxes(user_id))[0]
+        return {"redirect_url": google_signin.auth_url(state, nonce, redirect_uri, hint)}
+    state = auth.new_pending(user_id, toolkit, body.role, manager, body.remember)
     callback = f"{app_base_url(request)}/api/auth/callback?state={state}"
     try:
         redirect_url, account_id = await run_in_threadpool(cs.start_link, user_id, toolkit, callback)
@@ -499,6 +510,43 @@ async def auth_callback(request: Request, state: str = ""):
     try:
         location, token = await run_in_threadpool(_finish_sign_in, p, current_user(request))
     except Exception:
+        return RedirectResponse("/?auth_error=failed", status_code=303)
+    resp = RedirectResponse(location, status_code=303)
+    if token:
+        _set_device_cookie(resp, request, token, p.get("remember", True))
+    return resp
+
+
+def _finish_google_sign_in(p: dict, code: str) -> tuple[str, str | None]:
+    """Runs after Google redirects back. Returns (where to send the browser, new device token or None)."""
+    user_id = p["user_id"]
+    try:
+        address = google_signin.finish(code, p.get("redirect_uri") or "", p.get("nonce") or "")
+    except google_signin.SignInError as e:
+        print(f"Google sign-in for {user_id} didn't complete: {e}")
+        return f"/?auth_error={quote(e.code)}", None
+    if address not in auth.mailboxes(user_id):  # on the team login: its mailbox (or a dedicated person's own)
+        return f"/?auth_error=mismatch&got={quote(address or 'unknown')}", None
+    token = auth.issue_device(user_id, p.get("remember", True))
+    if p.get("role"):  # chosen on the first screen; saved now that we know the email is theirs
+        auth.set_role(user_id, p["role"])
+    if p.get("manager"):
+        auth.set_manager(user_id, p["manager"]["has_manager"], p["manager"]["manager_email"])
+    return "/?signed_in=google", token
+
+
+@app.get(google_signin.CALLBACK_PATH)
+async def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    """Google sends the browser back here after sign-in (or with ?error=access_denied if they cancelled)."""
+    p = auth.take_pending(state)
+    if not p or p.get("toolkit") != "google":
+        return RedirectResponse("/?auth_error=expired", status_code=303)
+    if error:
+        return RedirectResponse("/?auth_error=cancelled", status_code=303)
+    try:
+        location, token = await run_in_threadpool(_finish_google_sign_in, p, code)
+    except Exception as e:  # noqa: BLE001
+        print(f"Google sign-in failed: {e}")
         return RedirectResponse("/?auth_error=failed", status_code=303)
     resp = RedirectResponse(location, status_code=303)
     if token:

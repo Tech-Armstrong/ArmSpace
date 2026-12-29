@@ -43,6 +43,7 @@ export default function App() {
   const [onTeam, setOnTeam] = useState(false); // on the Tech & Automation team (Workbench), whatever the role
   const [roles, setRoles] = useState(ROLES);
   const [sharedLogins, setSharedLogins] = useState([]); // the team's shared logins (e.g. techops@…): name instead of role
+  const [googleSignin, setGoogleSignin] = useState(false); // GOOGLE_CLIENT_ID set: sign in with Google itself, Gmail after
   const [dashPreview, setDashPreview] = useState(false); // DASHBOARD_PREVIEW: the team can look at the CEO dashboard
   const [previewing, setPreviewing] = useState(false);
   const [leaders, setLeaders] = useState([]); // the CEO's address(es): no role question, the dashboard instead
@@ -190,6 +191,8 @@ export default function App() {
           expired: "That sign-in link expired. Please try again.",
           not_connected: "Google sign-in wasn’t completed. Please try again.",
           failed: "Something went wrong while signing you in. Please try again.",
+          cancelled: "Google sign-in was cancelled. Try again when you’re ready.",
+          unverified: "That Google account’s email address isn’t verified. Use your work Google account.",
         }[err] || "Sign-in didn’t work. Please try again.",
       );
     }
@@ -203,6 +206,7 @@ export default function App() {
         if (info.shared_people) setSharedPeople(info.shared_people);
         if (info.leaders) setLeaders(info.leaders);
         setDashPreview(Boolean(info.dashboard_preview));
+        setGoogleSignin(Boolean(info.google_signin));
         if (info.role) setRole(info.role);
         setOnTeam(Boolean(info.workbench));
         if (info.eod_to) setEod({ to: info.eod_to, cc: info.eod_cc || [] });
@@ -602,6 +606,7 @@ export default function App() {
           sharedLogins={sharedLogins}
           sharedPeople={sharedPeople}
           leaders={leaders}
+          googleSignin={googleSignin}
           person={person}
           onEmail={(email, chosen, mgr, who) => {
             setRole(chosen);

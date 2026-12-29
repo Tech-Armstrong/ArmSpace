@@ -1,18 +1,18 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
+import Loader from "./Loader";
 import { CrewAdmin, CrewDirectory, MyDetails } from "./CrewPeople";
 import { api } from "@/lib/api";
 import { todayIso } from "@/lib/utils";
 
 /** Crew's sections. `show(info)` decides who sees one; info is /api/crew/summary or /api/crew/me. */
 export const CREW_TABS = [
+  { id: "details", label: "My details", icon: "user" },
   { id: "leave", label: "Leave", icon: "plane" },
-  { id: "calendar", label: "Calendar", icon: "calendar" },
   { id: "directory", label: "Directory", icon: "users" },
   { id: "team", label: "Approvals", icon: "inbox", show: (i) => i?.is_manager || i?.is_hr },
   { id: "admin", label: "Admin", icon: "sliders", show: (i) => i?.is_hr },
-  { id: "details", label: "My details", icon: "user" },
 ];
 export const crewTabs = (info) => CREW_TABS.filter((t) => !t.show || t.show(info));
 
@@ -87,7 +87,7 @@ export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, o
         <div className="crew-top">
           <div className="crew-hello">
             <h1>{first ? `Hi ${first}` : "Crew"}</h1>
-            <p>Your leave, the team calendar and everyone at Armstrong, on one page.</p>
+            <p>Your details, your leave and everyone at Armstrong, on one page.</p>
           </div>
           <nav className="crew-views" aria-label="Crew views">
             {tabs.map((t) => (
@@ -106,9 +106,8 @@ export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, o
               <button className="btn btn-quiet btn-sm" type="button" onClick={load}>Try again</button>
             </div>
           )}
-          {!me && !error && <p className="crew-loading">Loading Crew…</p>}
+          {!me && !error && <Loader label="Loading Crew…" />}
           {me && current.id === "leave" && <LeaveView me={me} onTab={onTab} onChanged={changed} toast={toast} />}
-          {me && current.id === "calendar" && <Calendar me={me} />}
           {me && current.id === "details" && <MyDetails me={me} onSaved={changed} toast={toast} />}
           {me && current.id === "directory" && <CrewDirectory me={me} />}
           {me && current.id === "team" && <Approvals me={me} onChanged={changed} toast={toast} />}
@@ -119,15 +118,8 @@ export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, o
   );
 }
 
-// ---------- Leave (the main view: what needs you, balances, apply + your requests, who's out, holidays) ----------
+// ---------- Leave (what needs you, balances, apply + your requests, a small holiday calendar) ----------
 function LeaveView({ me, onTab, onChanged, toast }) {
-  const [cal, setCal] = useState(null);
-  useEffect(() => {
-    const t = todayIso();
-    api.crewCalendar(t, addDays(t, 60)).then(setCal).catch(() => setCal({ out: [], holidays: [] }));
-  }, []);
-  const t = todayIso();
-  const outToday = (cal?.out || []).filter((o) => o.status === "approved" && o.start <= t && o.end >= t && o.user_id !== me.user_id);
   const missing = ["phone", "emergency_name", "emergency_phone", "date_of_birth", "current_address"].filter((k) => !me.profile[k]);
 
   return (
@@ -151,31 +143,7 @@ function LeaveView({ me, onTab, onChanged, toast }) {
       <h2 className="crew-h2">Leave balance <span className="crew-h2-sub">{day(me.year[0], { day: "numeric", month: "short", year: "numeric" })} – {day(me.year[1], { day: "numeric", month: "short", year: "numeric" })}</span></h2>
       <Leave me={me} onChanged={onChanged} toast={toast} />
 
-      <div className="crew-cols is-pair">
-        <section className="crew-card">
-          <h3>Out today</h3>
-          {!cal ? <p className="crew-empty">Checking…</p> : outToday.length === 0 ? <p className="crew-empty">Everyone’s in.</p> : (
-            <ul className="crew-list">
-              {outToday.map((o) => (
-                <li key={o.id}><span className="crew-avatar is-sm">{initials(o.name)}</span>
-                  <span className="crew-list-main">{o.name}</span>
-                  <span className="crew-list-sub">{o.half_day ? `${o.half_day} half` : o.start === o.end ? "today" : `until ${day(o.end)}`}</span></li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section className="crew-card">
-          <h3>Holidays ahead</h3>
-          {!cal ? <p className="crew-empty">Checking…</p> : cal.holidays.length === 0 ? <p className="crew-empty">None in the next two months.</p> : (
-            <ul className="crew-list">
-              {cal.holidays.slice(0, 4).map((h) => (
-                <li key={h.date}><span className="crew-date"><b>{D(h.date).getDate()}</b>{day(h.date, { month: "short" })}</span>
-                  <span className="crew-list-main">{h.name}</span><span className="crew-list-sub">{day(h.date, { weekday: "long" })}</span></li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      <HolidayCalendar me={me} />
     </div>
   );
 }
@@ -344,86 +312,65 @@ function Leave({ me, onChanged, toast }) {
   );
 }
 
-// ---------- Calendar ----------
+// ---------- Holidays: a small month calendar with the company holidays marked ----------
 function monthStart(iso) { return `${iso.slice(0, 8)}01`; }
-function monthEnd(iso) { const d = D(monthStart(iso)); d.setMonth(d.getMonth() + 1); d.setDate(0); return d.toISOString().slice(0, 10); }
+function monthEnd(iso) { const d = D(monthStart(iso)); d.setMonth(d.getMonth() + 1); d.setDate(0); return isoOf(d); }
+function isoOf(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
-function Calendar({ me }) {
-  const [month, setMonth] = useState(monthStart(todayIso()));
+function HolidayCalendar({ me }) {
+  const t = todayIso();
+  const [month, setMonth] = useState(monthStart(t));
   const [data, setData] = useState(null);
-  const [err, setErr] = useState("");
   useEffect(() => {
     let live = true;
     setData(null);
-    api.crewCalendar(month, monthEnd(month)).then((d) => live && setData(d)).catch((e) => live && setErr(e.message));
+    api.crewCalendar(month, monthEnd(month)).then((d) => live && setData(d)).catch(() => live && setData({ holidays: [] }));
     return () => { live = false; };
   }, [month]);
 
   const cells = useMemo(() => {
-    const first = D(month);
-    const lead = (first.getDay() + 6) % 7; // Monday first
+    const lead = (D(month).getDay() + 6) % 7; // Monday first
     const end = monthEnd(month);
-    const out = [];
-    for (let i = 0; i < lead; i++) out.push(null);
+    const out = Array(lead).fill(null);
     for (let iso = month; iso <= end; iso = addDays(iso, 1)) out.push(iso);
     while (out.length % 7) out.push(null);
     return out;
   }, [month]);
-  const t = todayIso();
-  const shift = (n) => { const d = D(month); d.setMonth(d.getMonth() + n); setMonth(monthStart(d.toISOString().slice(0, 10))); };
-  const holidays = Object.fromEntries((data?.holidays || []).map((h) => [h.date, h.name]));
+  const shift = (n) => { const d = D(month); d.setDate(1); d.setMonth(d.getMonth() + n); setMonth(isoOf(d)); };
+  const list = data?.holidays || [];
+  const names = Object.fromEntries(list.map((h) => [h.date, h.name]));
   const offs = new Set((data?.weekly_off || me.settings.weekly_off).map((d) => (d + 1) % 7)); // weekday() -> getDay()
-  const outOn = (iso) => (data?.out || []).filter((o) => o.start <= iso && o.end >= iso);
 
   return (
-    <div className="crew-calendar">
-      <div className="crew-cal-bar">
-        <button className="icon-btn" type="button" aria-label="Previous month" onClick={() => shift(-1)}><Icon name="back" /></button>
-        <h2>{D(month).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</h2>
-        <button className="icon-btn crew-flip" type="button" aria-label="Next month" onClick={() => shift(1)}><Icon name="back" /></button>
-        <button className="btn btn-quiet btn-sm" type="button" onClick={() => setMonth(monthStart(t))}>Today</button>
-        <span className="crew-cal-legend">
-          <span><i className="is-approved" />On leave</span><span><i className="is-pending" />Waiting</span><span><i className="is-holiday" />Holiday</span>
-        </span>
+    <section className="crew-card crew-holidays">
+      <div className="crew-mini">
+        <div className="crew-mini-bar">
+          <button className="icon-btn" type="button" aria-label="Previous month" onClick={() => shift(-1)}><Icon name="back" /></button>
+          <h3>{D(month).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</h3>
+          <button className="icon-btn crew-flip" type="button" aria-label="Next month" onClick={() => shift(1)}><Icon name="back" /></button>
+        </div>
+        <div className="crew-mini-grid" role="grid" aria-label="Holidays">
+          {["M", "T", "W", "T", "F", "S", "S"].map((w, i) => <span key={i} className="crew-mini-dow" role="columnheader">{w}</span>)}
+          {cells.map((iso, i) => iso ? (
+            <span key={iso} role="gridcell" title={names[iso] || undefined}
+              className={`crew-mini-day${offs.has(D(iso).getDay()) ? " is-off" : ""}${names[iso] ? " is-holiday" : ""}${iso === t ? " is-today" : ""}`}>
+              {D(iso).getDate()}
+            </span>
+          ) : <span key={`x${i}`} />)}
+        </div>
       </div>
-      {err && <p className="crew-form-error">{err}</p>}
-      <div className="crew-cal" role="grid" aria-label="Who's out">
-        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => <div key={w} className="crew-cal-dow" role="columnheader">{w}</div>)}
-        {cells.map((iso, i) => {
-          if (!iso) return <div key={`x${i}`} className="crew-cal-cell is-blank" />;
-          const off = offs.has(D(iso).getDay());
-          const people = outOn(iso);
-          return (
-            <div key={iso} role="gridcell" className={`crew-cal-cell${off ? " is-off" : ""}${iso === t ? " is-today" : ""}${holidays[iso] ? " is-holiday" : ""}`}>
-              <span className="crew-cal-num">{D(iso).getDate()}</span>
-              {holidays[iso] && <span className="crew-cal-hol">{holidays[iso]}</span>}
-              {!off && !holidays[iso] && people.slice(0, 3).map((o) => (
-                <span key={o.id} className={`crew-cal-who is-${o.status}${o.user_id === me.user_id ? " is-me" : ""}`}
-                  title={`${o.name}${o.type ? ` · ${typeName(me, o.type)}` : ""}${o.half_day ? ` · ${o.half_day} half` : ""}${o.status === "pending" ? " · waiting" : ""}`}>
-                  {o.user_id === me.user_id ? "You" : o.name.split(" ")[0]}{o.half_day ? " ½" : ""}
-                </span>
-              ))}
-              {!off && !holidays[iso] && people.length > 3 && <span className="crew-cal-more">+{people.length - 3} more</span>}
-            </div>
-          );
-        })}
+      <div className="crew-mini-list">
+        <h3>Holidays</h3>
+        {!data ? <Loader inline label="Checking…" /> : list.length === 0 ? <p className="crew-empty">No holidays this month.</p> : (
+          <ul className="crew-list">
+            {list.map((h) => (
+              <li key={h.date}><span className="crew-date"><b>{D(h.date).getDate()}</b>{day(h.date, { month: "short" })}</span>
+                <span className="crew-list-main">{h.name}</span><span className="crew-list-sub">{day(h.date, { weekday: "long" })}</span></li>
+            ))}
+          </ul>
+        )}
       </div>
-      {data && (
-        <section className="crew-card crew-cal-list">
-          <h3>This month</h3>
-          {data.out.length === 0 ? <p className="crew-empty">Nobody is on leave this month.</p> : (
-            <ul className="crew-list">
-              {data.out.map((o) => (
-                <li key={o.id}><span className="crew-avatar is-sm">{initials(o.name)}</span>
-                  <span className="crew-list-main">{o.user_id === me.user_id ? "You" : o.name}</span>
-                  <span className="crew-list-sub">{span(o)}{o.type ? ` · ${typeName(me, o.type)}` : ""}</span>
-                  {o.status === "pending" && <StatusPill status="pending" />}</li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-    </div>
+    </section>
   );
 }
 
@@ -451,7 +398,7 @@ function Approvals({ me, onChanged, toast }) {
   }
 
   if (err) return <p className="crew-form-error">{err}</p>;
-  if (!data) return <p className="crew-loading">Loading requests…</p>;
+  if (!data) return <Loader label="Loading requests…" />;
   return (
     <div className="crew-approvals">
       {(data.is_hr || data.waiting.length > 0) && <>

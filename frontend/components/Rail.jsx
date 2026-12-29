@@ -69,16 +69,15 @@ export default function Rail({
     <nav className="rail" aria-label="Days">
       <div className="rail-top">
         <div className="rail-brand">
-          <Brand size="sm" />
+          <button type="button" className="rail-logo" onClick={onDashboard} disabled={busy}
+            title="Dashboard" aria-label="ArmSpace: open the dashboard">
+            <Brand size="sm" />
+          </button>
           <button type="button" className="rail-collapse" onClick={toggleRail} aria-expanded={!collapsed}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
             <Icon name="sidebar" />
           </button>
         </div>
-        <button type="button" className="rail-home" onClick={onDashboard} disabled={busy}
-          title={collapsed ? "Dashboard" : "Back to the dashboard with all sections"} aria-label={collapsed ? "Dashboard" : undefined}>
-          <Icon name="home" /><span>Dashboard</span>
-        </button>
         <div className="rail-switch" role="tablist" aria-label="Sections">
           {sections.map((x) => (
             <button key={x.id} type="button" role="tab" aria-selected={mode === x.id} aria-label={x.label} title={x.label}
@@ -99,7 +98,7 @@ export default function Rail({
       {mode === "crew" ? (
         <div className="rail-section rail-crew">
           <p className="rail-note">
-            Leave, the team calendar, the directory and your details are all on the Crew page: switch views with the
+            Your details, leave, holidays and the directory are all on the Crew page: switch views with the
             buttons at the top. Approved leave is skipped in your EODs automatically.
           </p>
         </div>

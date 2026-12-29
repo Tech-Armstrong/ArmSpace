@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "./Icon";
+import Loader from "./Loader";
 import { api } from "@/lib/api";
 import { clockTime, formatDate, istWall, markdownToHtml, storage } from "@/lib/utils";
 
@@ -133,7 +134,7 @@ export function DayMeetings({ iso, onOpen }) {
     <div className="mtg-day">
       <p className="welcome-date">{longDate(day)}</p>
       <h1 className="mtg-day-title">Meetings</h1>
-      {state.loading && <div className="mtg-wait"><span className="mtg-spin" aria-hidden="true" />Reading Granola…</div>}
+      {state.loading && <Loader label="Reading Granola…" />}
       {state.error && <div className="mtg-error">{state.error}</div>}
       {!state.loading && !state.error && !state.meetings.length && (
         <p className="mtg-empty">No Granola meetings on this day.</p>
@@ -369,7 +370,7 @@ function Transcript({ meetingId, jumpTo }) {
     }
   }, [jumpTo, state.segments]);
 
-  if (state.loading) return <div className="mtg-wait"><span className="mtg-spin" aria-hidden="true" />Reading the transcript from Granola…</div>;
+  if (state.loading) return <Loader label="Reading the transcript from Granola…" />;
   if (state.error) return <div className="mtg-error">{state.error}</div>;
   const q = query.trim().toLowerCase();
   const shown = state.segments.map((s, i) => ({ ...s, i })).filter((s) => !q || s.text.toLowerCase().includes(q)

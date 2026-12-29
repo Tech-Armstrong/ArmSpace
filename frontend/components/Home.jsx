@@ -1,4 +1,5 @@
 "use client";
+import { useEffect, useRef, useState } from "react";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
 import { formatDate, istWall } from "@/lib/utils";
@@ -33,13 +34,11 @@ export default function Home({
   const name = fromCrew || userId.split("@")[0].split(/[._+-]/)[0];
   const first = name ? name.charAt(0).toUpperCase() + name.slice(1).split(" ")[0] : "";
   const waiting = crew?.pending_for_me || 0;
-  const out = crew?.out_today || [];
 
   // the one line under the greeting: what needs attention today
   const news = [];
   if (crew?.on_leave_today) news.push("you’re on leave today");
   if (waiting) news.push(`${waiting} leave ${waiting === 1 ? "request needs" : "requests need"} your approval`);
-  if (out.length) news.push(`${out.map((o) => o.name.split(" ")[0]).slice(0, 2).join(" and ")}${out.length > 2 ? ` and ${out.length - 2} more` : ""} ${out.length === 1 ? "is" : "are"} out today`);
   if (crew?.next_leave) news.push(`your next leave starts ${short(crew.next_leave.start)}`);
 
   const tiles = {
@@ -76,13 +75,8 @@ export default function Home({
         <span className="hub-gap" />
         {onPreviewDashboard && <button type="button" className="link hub-preview" onClick={onPreviewDashboard}>CEO dashboard preview</button>}
         <ThemeToggle />
-        <button type="button" className="hub-me" onClick={() => onOpenCrew("details")} title="Your details (Crew)">
-          <span className="avatar" aria-hidden="true">{(first || userId).charAt(0).toUpperCase()}</span>
-          <span className="hub-me-text">
-            <span className="hub-me-name">{fromCrew || userId}</span>
-            {role && <span className="hub-me-role">{role}</span>}
-          </span>
-        </button>
+        <ProfileMenu userId={userId} name={fromCrew} first={first} role={role}
+          onDetails={() => onOpenCrew("details")} onSwitchUser={onSwitchUser} />
       </header>
 
       <main className="hub-main">
@@ -92,7 +86,7 @@ export default function Home({
           <p className="hub-news">{news.length ? sentence(news) : "Here’s everything in ArmSpace. Pick up where you left off."}</p>
         </section>
 
-        <div className="hub-layout">
+        <div className={`hub-layout${waiting > 0 || crew?.next_holiday ? "" : " is-full"}`}>
           <section className="hub-sections" aria-label="Sections">
             {sections.map((s) => {
               const t = tiles[s.id];
@@ -117,35 +111,13 @@ export default function Home({
             })}
           </section>
 
-          <aside className="hub-today" aria-label="Today">
+          {(waiting > 0 || crew?.next_holiday) && <aside className="hub-today" aria-label="Today">
             <h2>Today</h2>
             {waiting > 0 && (
               <button type="button" className="hub-card hub-needs" onClick={() => onOpenCrew("team")}>
                 <Icon name="inbox" />
                 <span><strong>{waiting} leave {waiting === 1 ? "request" : "requests"}</strong> waiting for your approval</span>
                 <Icon name="arrow" />
-              </button>
-            )}
-            <div className="hub-card">
-              <h3>Who’s out</h3>
-              {!crew ? <p className="hub-muted">Checking…</p> : out.length === 0 ? <p className="hub-muted">Everyone’s in today.</p> : (
-                <ul className="hub-people">
-                  {out.slice(0, 5).map((o) => (
-                    <li key={o.name}><span className="crew-avatar is-sm">{o.name.split(" ").map((w) => w[0]).slice(0, 2).join("")}</span>
-                      <span>{o.name}</span>{o.half_day && <span className="hub-muted">{o.half_day} half</span>}</li>
-                  ))}
-                  {out.length > 5 && <li className="hub-muted">and {out.length - 5} more</li>}
-                </ul>
-              )}
-            </div>
-            {crew?.balances?.length > 0 && (
-              <button type="button" className="hub-card hub-balance" onClick={() => onOpenCrew("leave")}>
-                <h3>Your leave</h3>
-                <div className="hub-balance-row">
-                  {crew.balances.slice(0, 3).map((b) => (
-                    <span key={b.name}><b>{b.left}</b>{b.name.replace(/ leave$/i, "")}</span>
-                  ))}
-                </div>
               </button>
             )}
             {crew?.next_holiday && (
@@ -155,20 +127,49 @@ export default function Home({
                 <span><span className="hub-muted">Next holiday</span><strong>{crew.next_holiday.name}</strong></span>
               </div>
             )}
-            <div className="hub-card hub-quick">
-              <h3>Quick actions</h3>
-              <button type="button" onClick={onWriteEod}><Icon name="mail" />Write today’s EOD</button>
-              <button type="button" onClick={() => onOpenCrew("leave")}><Icon name="plane" />Apply for leave</button>
-              <button type="button" onClick={() => onOpenCrew("calendar")}><Icon name="calendar" />Team calendar</button>
-              <button type="button" onClick={() => onOpenCrew("details")}><Icon name="user" />Your details</button>
-            </div>
-          </aside>
+          </aside>}
         </div>
 
-        <p className="hub-foot">
-          Signed in as <strong>{userId}</strong> · <button type="button" className="link" onClick={onSwitchUser}>Switch account</button>
-        </p>
       </main>
+    </div>
+  );
+}
+
+/** The avatar at the top right: opens a small menu with who's signed in, their details and "Switch account". */
+function ProfileMenu({ userId, name, first, role, onDetails, onSwitchUser }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (box.current && !box.current.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="hub-me-wrap" ref={box}>
+      <button type="button" className="hub-me" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+        <span className="avatar" aria-hidden="true">{(first || userId).charAt(0).toUpperCase()}</span>
+        <span className="hub-me-text">
+          <span className="hub-me-name">{name || userId}</span>
+          {role && <span className="hub-me-role">{role}</span>}
+        </span>
+      </button>
+      {open && (
+        <div className="hub-me-menu" role="menu">
+          <div className="hub-me-who">
+            <span className="hub-muted">Signed in as</span>
+            <strong>{userId}</strong>
+          </div>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); onDetails(); }}>
+            <Icon name="user" /><span>My details</span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); onSwitchUser(); }}>
+            <Icon name="refresh" /><span>Switch account</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

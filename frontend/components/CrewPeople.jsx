@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
+import Loader from "./Loader";
 import { Balances, StatusPill, approverNames, day, initials, span, typeName } from "./Crew";
 import { api } from "@/lib/api";
 import { todayIso } from "@/lib/utils";
@@ -175,7 +176,7 @@ export function CrewDirectory({ me }) {
         </select>
         <span className="crew-muted">{people ? `${list.length} ${list.length === 1 ? "person" : "people"}` : ""}</span>
       </div>
-      {!people ? <p className="crew-loading">Loading the team…</p> : (
+      {!people ? <Loader label="Loading the team…" /> : (
         <div className="crew-people">
           {list.map((p) => (
             <article key={p.id} className={`crew-card crew-person${p.id === me.user_id ? " is-me" : ""}`}>
@@ -225,7 +226,7 @@ function AdminPeople({ me, toast, onChanged }) {
   const load = useCallback(() => api.crewAdminPeople().then(setData).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
   if (err) return <p className="crew-form-error">{err}</p>;
-  if (!data) return <p className="crew-loading">Loading people…</p>;
+  if (!data) return <Loader label="Loading people…" />;
   const person = data.people.find((p) => p.id === open);
   const list = data.people.filter((p) => !q || [p.name, p.id, p.role, p.profile.department, p.profile.employee_id]
     .some((v) => v && v.toLowerCase().includes(q.toLowerCase())));
@@ -358,7 +359,7 @@ function AdminRequests({ me, toast, onChanged }) {
         </div>
       </div>
       {err && <p className="crew-form-error">{err}</p>}
-      {!rows ? <p className="crew-loading">Loading…</p> : rows.length === 0 ? <p className="crew-empty crew-card">No requests here.</p> : (
+      {!rows ? <Loader /> : rows.length === 0 ? <p className="crew-empty crew-card">No requests here.</p> : (
         <div className="crew-card crew-table-wrap">
           <table className="crew-table">
             <thead><tr><th>Name</th><th>When</th><th>Type</th><th>Days</th><th>Reason</th><th>Status</th><th /></tr></thead>
@@ -492,7 +493,7 @@ function AdminHolidays({ toast, onUploadHolidays }) {
           <Icon name="clip" /><span>{busy ? "Reading the file…" : "Upload holiday list"}</span>
           <input type="file" accept=".pdf,.xlsx,.csv" onChange={upload} disabled={busy || !onUploadHolidays} hidden />
         </label>
-        {!list ? <p className="crew-loading">Loading…</p> : list.length === 0 ? <p className="crew-empty">No holidays loaded.</p> : (
+        {!list ? <Loader /> : list.length === 0 ? <p className="crew-empty">No holidays loaded.</p> : (
           <ul className="crew-list crew-hol-list">
             {list.map((h) => (
               <li key={h.date} className={h.date < t ? "is-past" : ""}>

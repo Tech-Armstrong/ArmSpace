@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
+import Loader from "./Loader";
 import { rememberMe, setRememberMe } from "@/lib/utils";
 
 export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", "Tech & Automation", "Research & Analytics", "Intern", "Sales", "Accounts"];
@@ -18,7 +19,7 @@ export const ROLES = ["Relationship Manager", "Back Office", "Human Resources", 
  */
 export default function SignIn({
   step, email, role, roles, manager, eod, steps, busy, error, onEmail, onConnect, onRole, onManager, onBack,
-  sharedLogins = [], sharedPeople = [], leaders = [], person = "",
+  sharedLogins = [], sharedPeople = [], leaders = [], person = "", googleSignin = false,
 }) {
   // a person on a shared login signs in to Google with the shared mailbox itself
   const mailbox = sharedMailbox(email, sharedLogins) || email;
@@ -33,7 +34,7 @@ export default function SignIn({
             sharedLogins={sharedLogins} sharedPeople={sharedPeople} leaders={leaders} initialPerson={person} busy={busy} error={error} onSubmit={onEmail}
           />
         )}
-        {step === "verify" && <VerifyStep email={mailbox} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />}
+        {step === "verify" && <VerifyStep email={mailbox} google={googleSignin} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />}
         {step === "connect" && (
           <ConnectStep email={email} steps={steps} busy={busy} error={error} onConnect={onConnect} onBack={onBack} />
         )}
@@ -235,22 +236,29 @@ function ManagerStep({ email, eod, busy, error, onSubmit, onBack }) {
   );
 }
 
-function VerifyStep({ email, busy, error, onConnect, onBack }) {
+function VerifyStep({ email, google, busy, error, onConnect, onBack }) {
   return (
     <>
       <h1>Confirm it’s you.</h1>
-      <p className="signin-lede">
-        Sign in with Google as <strong>{email}</strong>. This connects your mailbox through Composio, our secure
-        connection service, and confirms the address is yours.
-      </p>
+      {google ? (
+        <p className="signin-lede">
+          Sign in with Google as <strong>{email}</strong>. Google only tells ArmSpace your name and email address,
+          to confirm the address is yours. You’ll connect your mailbox in the next step.
+        </p>
+      ) : (
+        <p className="signin-lede">
+          Sign in with Google as <strong>{email}</strong>. This connects your mailbox through Composio, our secure
+          connection service, and confirms the address is yours.
+        </p>
+      )}
       <div className="signin-form">
         <button className="btn btn-primary btn-lg" type="button" disabled={busy} onClick={() => onConnect("gmail")}>
           <Icon name="mail" />
-          <span>{busy ? "Opening Google…" : "Continue with Google"}</span>
+          <span>{busy ? "Opening Google…" : google ? "Sign in with Google" : "Continue with Google"}</span>
         </button>
         <ul className="signin-points">
           <li>You’ll come straight back here when you’re done.</li>
-          <li>EOD can read your email to summarize it. It never sends anything without your OK.</li>
+          {!google && <li>EOD can read your email to summarize it. It never sends anything without your OK.</li>}
           <li>This device stays signed in for 90 days.</li>
         </ul>
         <p className="form-error" role="alert">{error}</p>
@@ -302,10 +310,7 @@ function Checking() {
     : secs >= 5 ? "Connecting to your Gmail and apps…" : "";
   return (
     <div className="signin-wait" role="status" aria-live="polite">
-      <p className="signin-lede">
-        <span className="signin-spinner" aria-hidden="true" />
-        Checking your sign-in…
-      </p>
+      <Loader label="Checking your sign-in…" className="is-start" />
       {note && <p className="field-help">{note}</p>}
     </div>
   );

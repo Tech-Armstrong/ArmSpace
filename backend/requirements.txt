@@ -12,6 +12,7 @@ uvicorn>=0.29
 sqlalchemy>=2.0
 pymysql>=1.1
 requests>=2.31
+google-auth>=2.30  # checks Google sign-in ID tokens (google_signin.py)
 cryptography>=42
 pypdf>=4.0
 openpyxl>=3.1

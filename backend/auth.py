@@ -364,6 +364,13 @@ def set_pending_account(state: str, account_id: str) -> None:
             _pending[state]["account_id"] = account_id
 
 
+def update_pending(state: str, **values) -> None:
+    """Extra details for a pending sign-in, e.g. the nonce and return address of a Google sign-in."""
+    with _lock:
+        if state in _pending:
+            _pending[state].update(values)
+
+
 def take_pending(state: str) -> dict | None:
     with _lock:
         p = _pending.pop(state, None)
