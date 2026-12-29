@@ -305,7 +305,7 @@ def board(viewer: str | None = None) -> dict:
     listed = github_repos.repos()
     on_github = set()
     if listed is not None:
-        by_repo = {r.lower(): k for k, e in proj.items() for r in e["repos"]}
+        by_repo = {r.lower(): k for k, e in proj.items() for r in e["repos"] if r}
         for r in listed:
             if is_ignored(r["name"]):
                 continue
@@ -352,7 +352,7 @@ def board(viewer: str | None = None) -> dict:
             "name": (choice.display_name if choice and choice.display_name else None) or folder,
             "folder": folder,
             "folders": sorted(set(e["names"]), key=str.lower),  # everyone's folder names for it
-            "repos": sorted(e["repos"], key=str.lower),  # its GitHub repos ("owner/name"), from the uploaders
+            "repos": sorted(filter(None, e["repos"]), key=str.lower),  # its GitHub repos ("owner/name"), from the uploaders
             "start_date": _date_str(choice.start_date if choice and choice.start_date else first),
             "start_date_set": bool(choice and choice.start_date),
             "first_activity": _date_str(first),
@@ -450,7 +450,8 @@ def _join_same_repo(proj: dict, prows, srows, key_of) -> None:
             if r.name in e["names"]:
                 e["names"].remove(r.name)
             into["names"].append(r.name)
-            into["repos"].add(r.repo)
+            if r.repo:  # the same folder name on another computer may have no repo: nothing to add for that one
+                into["repos"].add(r.repo)
             src, dst = e["members"][r.user_id], into["members"][r.user_id]
             dst["sessions"] += r.sessions or 0
             src["sessions"] = max(0, src["sessions"] - (r.sessions or 0))
@@ -473,7 +474,7 @@ def _join_same_repo(proj: dict, prows, srows, key_of) -> None:
         for k in keys - {home}:  # a repo's other entries no longer claim it
             if k in proj and not any(r.repo and r.repo.lower() == repo and key_of(r.name) == k
                                      for r in prows if (r.user_id, r.name) not in moved):
-                proj[k]["repos"] = {x for x in proj[k]["repos"] if x.lower() != repo}
+                proj[k]["repos"] = {x for x in proj[k]["repos"] if x and x.lower() != repo}
 
 
 def _shared(raw) -> list[dict]:
