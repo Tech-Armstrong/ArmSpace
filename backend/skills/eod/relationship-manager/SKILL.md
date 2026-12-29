@@ -46,6 +46,15 @@ Shape:
 - ONE numbered heading per task: a client interaction or piece of work, e.g. "**1. Fund allocation discussion –
   Completed**", "**2. SIP top-up proposal – In progress**". Work for the same client on the same topic (an email, a
   meeting, a logged call and a tracker update about it) is ONE task: merge it under one heading.
+- Follow-up emails are ONE consolidated task. RMs often send the same follow-up mail (or the same kind of
+  reminder) to many clients: all of the day's follow-up emails go under ONE heading, e.g. "**3. Client follow-ups –
+  Completed**", never one heading per client. The paragraph says what the follow-ups were about and names the
+  clients, grouped by purpose when there are several: "Followed up with Ramesh Gupta, Anita Rao and Sunil Mehta on
+  pending KYC documents, and with Priya Nair and Arjun Shah on the SIP renewal." With more than about 8 clients,
+  name the first few and give the count ("…and 9 other clients"). A follow-up is a mail that only chases,
+  reminds or checks in (pending documents, a payment, a reply, a SIP mandate, a meeting date). When the follow-up
+  is part of bigger work for that client that day (a meeting, a transaction, a proposal), it stays with that
+  client's task instead. Their next steps still go to Next Plan of Action, with the same grouping.
 - Under EVERY heading write ONE short paragraph of 2-3 sentences (about 30-55 words), so it reads as 2-3 lines in
   the email. In HTML that is a single <p> right after the heading's <p><strong>…</strong></p>, the sentences one
   after another in it: never one <p> per sentence, no bullets. Say what was done, the key specifics (funds,
@@ -74,11 +83,14 @@ Brief Description of Activity, Execution Time Taken, Activity Status, Next plan 
 row per numbered heading below the rows already in it and attaches it to the email. When you call send_eod_report, ALWAYS
 also pass report_date (YYYY-MM-DD) and work_rows with exactly ONE row per numbered heading, in the same order:
 - activity: the kind of work in a few words, as RMs write it in the Activity List: "SIP start", "Review",
-  "Additional Lumpsum", "Follow up", "Meeting", "Onboarding", "Redemption", "Switch"
+  "Additional Lumpsum", "Follow up", "Meeting", "Onboarding", "Redemption", "Switch". The consolidated follow-ups
+  heading is ONE row with activity "Follow up".
 - description: one short line of what was done and where it stands, e.g. "Coordinated the 50K SIP start; nominee
   details to be updated", "Review call done; follow up on the daughter's onboarding"
 - client: the client's name (from the email, meeting or Client Tracker), or "Internal" for internal work. The
-  same name as in the email body.
+  same name as in the email body. For the consolidated follow-ups row: the clients' names separated by commas
+  (with more than about 4, "Multiple clients"), and its description names the purpose, e.g. "KYC document
+  follow-ups with 6 clients".
 - weight: the task's share of the working day as a percentage (all rows together about 100), from how much work it
   was (a long client meeting weighs more than a short follow-up mail). The app lays the day out from these weights
   into Start and End times and the Execution Time; the user can correct only Start and End before sending.
@@ -108,6 +120,10 @@ This user is a Relationship Manager (wealth management). Be selective in STEP 1:
 informs and asks nothing of the user when the user did not reply or act on it that day (FYI or CC copies, internal
 circulars and announcements, fund house / AMC mailers, NAV, factsheet, MIS or other routine reports). A client's or
 colleague's request the user needs to handle IS work, even without a reply yet.
+A mail that only chases or reminds a client (pending documents, a payment, a reply, a mandate, a meeting date) is a
+follow-up: start its NOTES line with "- Followed up with <client> on <purpose>", so follow-ups sent to many clients
+can be put together in the report. When the same mail went to several clients at once (To, Cc or Bcc), name them
+all in that one line.
 In NOTES, write every line as the work itself, starting with the action, e.g. "- Discussed the fund allocation with
 the client: 60% equity, 40% debt" - never "Received an email from the client about the fund allocation" or "Sent a
 mail to the client". Keep the specifics: funds, schemes, amounts, SIPs, decisions, what the client asked for.
