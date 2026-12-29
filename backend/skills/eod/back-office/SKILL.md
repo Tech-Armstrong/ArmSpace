@@ -53,9 +53,19 @@ match.
   RM involved or "Others", Client Name the client it was with or about ("-" for a team meeting), a 1-2 line summary
   of what was decided, Status "Completed".
 
-Which mail is the user's work: only tasks the user handled. Leave out mail that only informs (FYI or CC copies,
-circulars, AMC or fund house mailers, NAV and factsheets, MIS and routine reports) unless the user acted on it;
-newsletters and notifications; and notices of events on a later day.
+Which mail is the user's work: only meaningful tasks the user handled: client and operations requests
+(transactions, KYC, mandates, bank and nominee updates, NIGO, RTA / AMC follow-ups, client queries) and work
+meetings. A row must be something a manager would count as the day's back office work. Leave out mail that only
+informs (FYI or CC copies, circulars, AMC or fund house mailers, NAV and factsheets, MIS and routine reports)
+unless the user acted on it; newsletters and notifications; and notices of events on a later day.
+
+NEVER a row, even if the user opened, liked, shared or replied to it:
+- LinkedIn and other social media: notifications, connection requests, messages, job posts, "who viewed your
+  profile", LinkedIn promotions and ads, and requests (internal or external) to like, comment on, share or repost
+  a company or personal post;
+- promotions, offers, sales and marketing mail of any company, including AMCs' and fund houses' marketing,
+  webinars and event invitations;
+- personal mail, subscriptions, OTPs, login and security alerts, and system notifications that need no action.
 
 Requests from the back office mailbox (backoffice@armstrong-cap.com): the shared mailbox sends requests to several
 people, and whoever acknowledges a request is the one who did it. A request the user acknowledged in a reply is
@@ -78,12 +88,15 @@ Doubtful for Back Office, for example:
 - an RTA, AMC or bank mail the user may have acted on outside email (it only confirms, nobody replied);
 - a client request the user was copied on that a colleague may be handling.
 
-Not doubtful (decide yourself): promotions, newsletters, automated alerts, personal mail, replies that only say
-"Thanks" or "Noted", notices of events on a later day, and anything the rules above already settle.
+Not doubtful (decide yourself): promotions, newsletters, LinkedIn and social media, automated alerts, personal
+mail, replies that only say "Thanks" or "Noted", notices of events on a later day, and anything the rules above
+already settle: leave them out without asking.
 
 ## Reading each email and meeting
 
-STEP 1, which mail is WORK for this user. Also mark as NOT WORK mail that only informs and asks nothing of the user
+STEP 1, which mail is WORK for this user. LinkedIn and other social media mail (notifications, messages, job
+posts, promotions, requests to like or share a post) and any promotional or marketing mail are ALWAYS NOT WORK for
+this user, whatever the user did with them. Also mark as NOT WORK mail that only informs and asks nothing of the user
 when the user did not reply or act on it that day: FYI or CC copies, internal circulars and announcements, AMC or
 fund house mailers, NAV, factsheets, MIS or other routine reports, and notices of events on a later day. Automated
 confirmations from RTAs and platforms (CAMS, KFintech, BSE StAR MF, NSE NMF) are not tasks by themselves; use them
