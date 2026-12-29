@@ -11,6 +11,8 @@ import { clockTime, formatDate, fromIso, isoDate, istWall, todayIso } from "@/li
 const HR_ROLE = "Human Resources";
 const RM_ROLE = "Relationship Manager"; // only RMs get the Client Tracker
 const TECH_ROLE = "Tech & Automation"; // only they get Claude Code sessions in the EOD
+// Roles whose EODs carry their Daily Work Report sheet: keep in step with ROLE_TEMPLATES in backend/work_report.py
+const WORK_REPORT_ROLES = [TECH_ROLE, "Intern", RM_ROLE, "Back Office", "Research & Analytics"];
 const short = (iso) => formatDate(fromIso(iso), { day: "numeric", month: "short" });
 
 /**
@@ -178,7 +180,7 @@ export default function Rail({
         </div>
 
         {role === TECH_ROLE && <ClaudeCode />}
-        {(role === TECH_ROLE || role === "Intern" || role === RM_ROLE || role === "Back Office") && <WorkReport />}
+        {WORK_REPORT_ROLES.includes(role) && <WorkReport />}
         {role === TECH_ROLE && <SharedProfiles />}
         <Holidays upcoming={upcoming} isHR={role === HR_ROLE} />
         <EodRecipients manager={manager} eod={eod} onSave={onSetManager} />
@@ -652,8 +654,8 @@ function ClaudeCode() {
 
 /**
  * The user's Daily Work Report: their own copy of the company template (WORK_REPORT_TEMPLATE on the server), with
- * the day's rows added (one per heading) and attached to every EOD they send (backend/work_report.py). Tech & Automation,
- * Interns and Relationship Managers (the EOD Report sheet, or their own upload) get it. Nothing to
+ * the day's rows added (one per heading) and attached to every EOD they send (backend/work_report.py). The roles in
+ * WORK_REPORT_ROLES get it (their role's sheet, or their own upload). Nothing to
  * upload; Download gets the latest version.
  */
 function WorkReport() {
