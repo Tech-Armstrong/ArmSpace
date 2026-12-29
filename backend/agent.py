@@ -318,6 +318,11 @@ Granola meetings (toolkit granola_mcp, if connected)
   prospect: it holds a stored summary of each of them. Use Granola only for meetings it doesn't have yet (e.g. one
   that ended in the last hour) or for a verbatim transcript.
 
+Google Meet (tools google_meet_calls and google_meet_transcript, if the user connected Google Meet)
+- For a Google Meet call (a "Google Meet call id" or "meet-..." id, or a call Granola didn't record): find it with
+  google_meet_calls for its day, then read google_meet_transcript and answer from it. Speakers are labelled with
+  their names. No transcript means nobody turned transcripts on in that call: say so.
+
 Google Calendar (toolkit googlecalendar: Relationship Managers only, if connected)
 - The user's schedule: GOOGLECALENDAR_EVENTS_LIST with calendarId "primary", timeMin/timeMax as RFC3339 times with
   +05:30 (use resolve_date_range), singleEvents true and orderBy "startTime". GOOGLECALENDAR_FIND_EVENT searches by
@@ -477,6 +482,9 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
         # EOD email with app-fixed recipients; the user always reviews it (approve / decline / add points)
         user_tools += day_mail_tools(user_id, llm) + eod_tools(user_id)  # read the whole day in code, then send
         user_tools += _meeting_history_tools(user_id)  # RMs: stored client meeting summaries (Neo4j), read-only
+        from google_meet import meet_tools
+
+        user_tools += meet_tools(user_id)  # Google Meet calls and transcripts, if connected (read-only)
         from crew import REQUEST_TOOL, crew_tools
 
         user_tools += crew_tools(user_id)  # leave balance, who's out, leave requests (the user confirms each)

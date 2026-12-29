@@ -6,7 +6,7 @@ import Icon from "./Icon";
 import { sectionsFor } from "./Home";
 import { ManagerPicker, managerReady } from "./SignIn";
 import { api } from "@/lib/api";
-import { clockTime, formatDate, fromIso, isoDate, istWall, todayIso } from "@/lib/utils";
+import { clockTime, formatDate, fromIso, isoDate, istWall, storage, todayIso } from "@/lib/utils";
 
 const HR_ROLE = "Human Resources";
 const RM_ROLE = "Relationship Manager"; // only RMs get the Client Tracker
@@ -130,7 +130,7 @@ export default function Rail({
             days={days} today={today} activeDay={activeDay} busy={busy} holidays={holidays}
             connected={apps.find((a) => a.slug.includes("granola"))?.connected} onPick={onMeetings}
           />
-          <ConnectedApps apps={apps} onConnect={onConnectApp} />
+          <ConnectedApps apps={apps} onConnect={onConnectApp} meet />
         </div>
       ) : (
       <div className="rail-section">
@@ -872,10 +872,30 @@ function EodRecipients({ manager, eod, onSave }) {
   );
 }
 
-/** Optional apps (e.g. Granola meetings): connect them here; required ones (Gmail) are shown as connected. */
-function ConnectedApps({ apps, onConnect }) {
+/** Optional apps (e.g. Granola meetings): connect them here; required ones (Gmail) are shown as connected.
+ *  meet: also Google Meet (straight with Google, not through Composio), in the Meetings workspace. */
+function ConnectedApps({ apps, onConnect, meet = false }) {
   const [opening, setOpening] = useState("");
-  if (!apps.some((a) => a.optional)) return null;
+  const [meetStatus, setMeetStatus] = useState(null); // { available, connected } when meet
+  useEffect(() => {
+    if (!meet) return undefined;
+    let live = true;
+    api.meetStatus().then((st) => live && setMeetStatus(st)).catch(() => {});
+    return () => { live = false; };
+  }, [meet]);
+  async function connectMeet() {
+    setOpening("google_meet");
+    try {
+      const { redirect_url } = await api.meetConnect();
+      storage.set("returnMode", "meetings");
+      window.location.assign(redirect_url);
+    } catch (e) {
+      setOpening("");
+      window.alert(e.message);
+    }
+  }
+  const showMeet = Boolean(meetStatus?.available);
+  if (!apps.some((a) => a.optional) && !showMeet) return null;
   return (
     <section className="apps" aria-label="Connected apps">
       <div className="rail-label">Connected apps</div>
@@ -897,6 +917,18 @@ function ConnectedApps({ apps, onConnect }) {
             )}
           </li>
         ))}
+        {showMeet && (
+          <li className="apps-row">
+            <span className="apps-name">Google Meet</span>
+            {meetStatus.connected ? (
+              <span className="apps-ok" title="Your Meet calls are under each day in Meetings for a day"><Icon name="check" /><span>Connected</span></span>
+            ) : (
+              <button type="button" className="btn btn-quiet btn-sm" disabled={Boolean(opening)} onClick={connectMeet}>
+                {opening === "google_meet" ? "Opening…" : "Connect"}
+              </button>
+            )}
+          </li>
+        )}
       </ul>
     </section>
   );

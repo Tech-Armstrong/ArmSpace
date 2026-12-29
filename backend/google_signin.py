@@ -44,17 +44,21 @@ def new_nonce() -> str:
     return secrets.token_urlsafe(24)
 
 
-def auth_url(state: str, nonce: str, redirect_uri: str, login_hint: str | None = None) -> str:
-    """Google's sign-in page. Comes back to redirect_uri with ?code=...&state=..."""
+def auth_url(state: str, nonce: str, redirect_uri: str, login_hint: str | None = None, scopes: str = SCOPES,
+             offline: bool = False) -> str:
+    """Google's sign-in page. Comes back to redirect_uri with ?code=...&state=...
+    offline: also ask for a refresh token (e.g. Google Meet, read later without the person there)."""
     params = {
         "client_id": client_id(),
         "response_type": "code",
-        "scope": SCOPES,
+        "scope": scopes,
         "redirect_uri": redirect_uri,
         "state": state,
         "nonce": nonce,
         "prompt": "select_account",  # always show the account picker: people often have several Google accounts
     }
+    if offline:  # consent every time, so Google sends a refresh token even to someone who said yes before
+        params.update(access_type="offline", prompt="select_account consent", include_granted_scopes="true")
     if login_hint:
         params["login_hint"] = login_hint
     return f"{AUTH_URL}?{urlencode(params)}"
@@ -70,6 +74,11 @@ def verify_id_token(token: str) -> dict:
 
 def finish(code: str, redirect_uri: str, nonce: str) -> str:
     """Trade the one-time code for Google's ID token and return the verified email address (lower case)."""
+    return exchange(code, redirect_uri, nonce)[0]
+
+
+def exchange(code: str, redirect_uri: str, nonce: str) -> tuple[str, dict]:
+    """Like finish, and also Google's token answer (refresh_token, scope...): (verified email, tokens)."""
     if not code:
         raise SignInError("failed", "Google didn't send a sign-in code.")
     try:
@@ -84,7 +93,8 @@ def finish(code: str, redirect_uri: str, nonce: str) -> str:
         raise SignInError("failed", f"Couldn't reach Google: {e}") from e
     if r.status_code != 200:
         raise SignInError("failed", f"Google refused the sign-in code ({r.status_code}).")
-    raw = (r.json() or {}).get("id_token")
+    tokens = r.json() or {}
+    raw = tokens.get("id_token")
     if not raw:
         raise SignInError("failed", "Google didn't return an ID token.")
     try:
@@ -95,4 +105,4 @@ def finish(code: str, redirect_uri: str, nonce: str) -> str:
         raise SignInError("expired", "The sign-in link doesn't match this attempt.")
     if not claims.get("email_verified"):
         raise SignInError("unverified", "That Google account's email address isn't verified.")
-    return (claims.get("email") or "").strip().lower()
+    return (claims.get("email") or "").strip().lower(), tokens

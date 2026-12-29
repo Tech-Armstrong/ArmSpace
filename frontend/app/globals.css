@@ -2767,3 +2767,26 @@ body { letter-spacing: .012em; }
   .loader-label { color: var(--ink-3); background: none; }
   .loader-ring, .loader-arc { animation-duration: 2.4s; }
 }
+
+/* ================= Google Meet in the Meetings tab (MeetCalls.jsx) ================= */
+.meet-day { margin-top: 34px; }
+.meet-day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.meet-day-title { margin: 0; font: 500 20px/1.3 var(--serif); color: var(--ink); }
+.meet-muted { color: var(--ink-3); font-size: 12.5px; }
+.meet-connect { display: flex; align-items: center; gap: 14px; padding: 16px 18px; border: 1px dashed var(--rule-strong); border-radius: 14px; background: var(--raised); }
+.meet-connect > div { flex: 1; min-width: 0; }
+.meet-connect strong { color: var(--ink); font-weight: 600; }
+.meet-connect p { margin: 3px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+.meet-connect-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 11px; background: var(--brand-green-wash); color: var(--brand-green); }
+.meet-connect-icon .icon { width: 19px; height: 19px; }
+.meet-error { color: var(--no) !important; }
+.mtg-card.is-meet .mtg-card-time { color: var(--brand-green); }
+.meet-day-actions { display: inline-flex; gap: 14px; }
+.meet-tx { font-weight: 600; }
+.meet-tx.is-ready { color: var(--ok); }
+.meet-tx.is-making, .meet-tx.is-live { color: var(--warm-ink); }
+.meet-tx.is-none { color: var(--ink-3); font-weight: 500; }
+.meet-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 18px; font-size: 13.5px; }
+.meet-files a { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); text-decoration: none; }
+.meet-files a:hover { text-decoration: underline; }
+.meet-files .icon { width: 15px; height: 15px; }

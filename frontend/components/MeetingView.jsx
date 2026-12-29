@@ -2,7 +2,8 @@
 /**
  * Meetings tab: a day's meetings and one meeting's notes, in the Meeting Transcriber's layout.
  *
- * DayMeetings:  the Granola meetings of one day (click a day in the rail) -> pick one.
+ * DayMeetings:  the Granola meetings of one day (click a day in the rail), then its Google Meet calls -> pick one.
+ * A Google Meet call (meeting.meet_id) opens here too: notes from its Meet transcript, files in Drive.
  * MeetingView:  Summary (mentioned people/places, time per topic, sentiment & tone, the template notes),
  *               Action items (a checklist kept in this browser), Transcript (read from Granola when opened),
  *               and an "Ask about this meeting" box that hands a question to the assistant.
@@ -13,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "./Icon";
 import Loader from "./Loader";
+import { MeetDay, MeetFiles } from "./MeetCalls";
 import { api } from "@/lib/api";
 import { clockTime, formatDate, istWall, markdownToHtml, storage } from "@/lib/utils";
 
@@ -117,7 +119,7 @@ function tsSeconds(text) {
 }
 
 // ---------- a day's meetings ----------
-export function DayMeetings({ iso, onOpen }) {
+export function DayMeetings({ iso, onOpen, onOpenMeet }) {
   const [state, setState] = useState({ loading: true, error: "", meetings: [] });
 
   useEffect(() => {
@@ -155,6 +157,7 @@ export function DayMeetings({ iso, onOpen }) {
           );
         })}
       </ul>
+      {onOpenMeet && <MeetDay iso={iso} onOpen={onOpenMeet} />}
     </div>
   );
 }
@@ -188,7 +191,7 @@ function isClient(a, client) {
   return mine.length > 0 && mine.every(fits) && mine.some((t) => t.length > 1 && want.includes(t));
 }
 
-function Entities({ entities, attendees, client }) {
+function Entities({ entities, attendees, client, source = "Granola" }) {
   const present = (attendees || []).map(attendee);
   const who = client ? present.findIndex((a) => isClient(a, client)) : -1;  // one attendee at most is the client
   if (who >= 0) present[who] = { ...present[who], shown: present[who].name, name: client.name, client: true };
@@ -203,11 +206,11 @@ function Entities({ entities, attendees, client }) {
           <div className="mtg-chips">
             {present.map((a) => (
               <span className="mtg-chip is-attendee" key={a.email || a.name}
-                title={a.client ? `Client · in Granola as ${a.shown}${a.email ? ` <${a.email}>` : ""}` : a.email}>{a.name}</span>
+                title={a.client ? `Client · in ${source} as ${a.shown}${a.email ? ` <${a.email}>` : ""}` : a.email}>{a.name}</span>
             ))}
           </div>
         ) : (
-          <p className="mtg-empty">Granola has no invite list for this meeting.</p>
+          <p className="mtg-empty">{source} has no list of attendees for this meeting.</p>
         )}
       </div>
       <div className="mtg-ent-group">
@@ -345,7 +348,7 @@ function ActionItems({ meetingId, markdown, onJump }) {
 }
 
 // ---------- transcript tab ----------
-function Transcript({ meetingId, jumpTo }) {
+function Transcript({ meetingId, jumpTo, source = "Granola" }) {
   const [state, setState] = useState({ loading: true, error: "", segments: [], complete: true });
   const [query, setQuery] = useState("");
   const boxRef = useRef(null);
@@ -370,7 +373,7 @@ function Transcript({ meetingId, jumpTo }) {
     }
   }, [jumpTo, state.segments]);
 
-  if (state.loading) return <Loader label="Reading the transcript from Granola…" />;
+  if (state.loading) return <Loader label={`Reading the transcript from ${source}…`} />;
   if (state.error) return <div className="mtg-error">{state.error}</div>;
   const q = query.trim().toLowerCase();
   const shown = state.segments.map((s, i) => ({ ...s, i })).filter((s) => !q || s.text.toLowerCase().includes(q)
@@ -379,7 +382,7 @@ function Transcript({ meetingId, jumpTo }) {
     <div className="mtg-transcript">
       <input className="mtg-search" type="search" placeholder="Search the transcript…" value={query}
         onChange={(e) => setQuery(e.target.value)} aria-label="Search the transcript" />
-      {!state.complete && <p className="mtg-approx">This transcript is very long; Granola returned it in part.</p>}
+      {!state.complete && <p className="mtg-approx">This transcript is very long; {source} returned it in part.</p>}
       <div className="mtg-segs" ref={boxRef}>
         {shown.map((s) => (
           <p className="mtg-seg" key={s.i} data-seg={s.i}>
@@ -496,6 +499,7 @@ export default function MeetingView({ meeting, onAsk, busy }) {
   }, [meeting.granola_id, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const split = useMemo(() => splitNotes(notes?.markdown), [notes?.markdown]);
+  const source = meeting.meet_id ? "Google Meet" : "Granola";
   const start = istWall(meeting.start);
   const info = notes?.meeting || {};
   const client = info.client;
@@ -585,9 +589,10 @@ export default function MeetingView({ meeting, onAsk, busy }) {
           </nav>
           <div hidden={tab !== "summary"}>
             <div className="mtg-insights">
-              <Entities entities={notes.entities} attendees={people} client={client} />
+              <Entities entities={notes.entities} attendees={people} client={client} source={source} />
               <TopicsDonut topics={notes.topics} />
             </div>
+            {meeting.meet_id && <MeetFiles id={meeting.meet_id} />}
             <section className="mtg-card-box">
               <div className="prose mtg-notes" dangerouslySetInnerHTML={{ __html: markdownToHtml(split.rest) }} />
             </section>
@@ -604,7 +609,7 @@ export default function MeetingView({ meeting, onAsk, busy }) {
             </div>
           )}
           {tab === "transcript" || jump ? (
-            <div hidden={tab !== "transcript"}><Transcript meetingId={meeting.granola_id} jumpTo={jump} /></div>
+            <div hidden={tab !== "transcript"}><Transcript meetingId={meeting.granola_id} jumpTo={jump} source={source} /></div>
           ) : null}
         </>
       )}

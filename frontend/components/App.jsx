@@ -95,7 +95,7 @@ export default function App() {
   const toast = useCallback((m) => {
     setToastMsg(m);
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToastMsg(""), 2400);
+    toastTimer.current = setTimeout(() => setToastMsg(""), Math.max(2400, String(m).length * 55)); // longer messages stay longer
   }, []);
 
   const push = (item) => setItems((all) => [...all, { id: uid(), ...item }]);
@@ -184,8 +184,10 @@ export default function App() {
     if (["meetings", "eod", "tracker", "workbench"].includes(back)) setPendingMode(back);
     const typed = storage.get("userId") || "";
     const sharedMailboxOf = (e) => (e.split("@")[0].includes("+") ? e.replace(/\+[^@]*@/, "@") : e); // techops+name@ -> techops@
+    const connected = params.get("connected");
+    let signinMsg = "";
     if (err) {
-      setSigninError(
+      signinMsg = (
         {
           mismatch: `You signed in to Google as ${params.get("got") || "a different account"}, which doesn’t match ${(typed && sharedMailboxOf(typed)) || typed || "the email you entered"}. Sign in with the Google account for that address.`,
           expired: "That sign-in link expired. Please try again.",
@@ -193,8 +195,10 @@ export default function App() {
           failed: "Something went wrong while signing you in. Please try again.",
           cancelled: "Google sign-in was cancelled. Try again when you’re ready.",
           unverified: "That Google account’s email address isn’t verified. Use your work Google account.",
-        }[err] || "Sign-in didn’t work. Please try again.",
+          meet_scope: "Google Meet wasn’t connected: tick the Google Meet box on Google’s page so ArmSpace can read your calls.",
+        }[err] || "Sign-in didn’t work. Please try again."
       );
+      setSigninError(signinMsg);
     }
     (async () => {
       let me = null;
@@ -213,10 +217,14 @@ export default function App() {
       } catch { /* server down: show the email step */ }
       const email = me || typed;
       setUserId(email);
-      if (email && (me || err)) await signIn(email, { keepError: Boolean(err), patient: Boolean(me) });
-      else setSigninStep("email");
+      if (email && (me || err)) {
+        const ready = await signIn(email, { keepError: Boolean(err), patient: Boolean(me) });
+        // already signed in (e.g. back from connecting Google Meet): the sign-in page isn't shown, so say it here
+        if (ready && signinMsg) toast(signinMsg);
+        else if (ready && connected === "google_meet") toast("Google Meet connected.");
+      } else setSigninStep("email");
     })();
-  }, [signIn]);
+  }, [signIn, toast]);
 
   async function switchUser() {
     try { await api.logout(); } catch { /* signed out locally anyway */ }
@@ -516,14 +524,22 @@ export default function App() {
     setRailOpen(false);
   }
 
+  /** A Google Meet call opens like a Granola meeting: notes from its Meet transcript (ids "meet-<call id>"). */
+  function openMeetCall(c) {
+    openMeeting({ granola_id: `meet-${c.id}`, meet_id: c.id, title: c.title, start: c.start, end: c.end, people: c.people || [] });
+  }
+
   /** "Ask about this meeting": the question goes to the assistant, with the meeting it is about. */
   function askAboutMeeting(m, question) {
     const d = istWall(m.start);
     setMeetingPane(null);
     setTopic({ title: `About · ${m.title}`, sub: formatDate(d, { day: "numeric", month: "long", year: "numeric" }) });
     send(
-      `About my meeting "${m.title}" on ${d.toLocaleString("en-IN")} IST (Granola meeting id ${m.granola_id}): ${question}\n\n` +
-        `Use my stored meeting history (meeting_history) if it has this meeting, otherwise Granola's notes and transcript for it.`,
+      m.meet_id
+        ? `About my Google Meet call "${m.title}" on ${d.toLocaleString("en-IN")} IST (Google Meet call id ${m.meet_id}): ${question}\n\n` +
+          `Use my stored meeting history (meeting_history) if it has this meeting, otherwise google_meet_transcript for this call.`
+        : `About my meeting "${m.title}" on ${d.toLocaleString("en-IN")} IST (Granola meeting id ${m.granola_id}): ${question}\n\n` +
+          `Use my stored meeting history (meeting_history) if it has this meeting, otherwise Granola's notes and transcript for it.`,
       question,
     );
   }
@@ -737,7 +753,7 @@ export default function App() {
             <div className="mtg-pane">
               <div className="mtg-pane-inner">
                 {meetingPane.kind === "day"
-                  ? <DayMeetings iso={meetingPane.iso} onOpen={openMeeting} />
+                  ? <DayMeetings iso={meetingPane.iso} onOpen={openMeeting} onOpenMeet={openMeetCall} />
                   : <MeetingView key={meetingPane.meeting.granola_id} meeting={meetingPane.meeting} busy={busy} onAsk={askAboutMeeting} />}
               </div>
             </div>

@@ -53,7 +53,10 @@ async function getStrict(path, ms) {
     throw new Error("Can't reach the server. Check your connection and try again.");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`);
+  if (!res.ok) {
+    throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : `Something went wrong (${res.status}).`),
+      { status: res.status });
+  }
   return data;
 }
 
@@ -214,12 +217,23 @@ export const api = {
   // classify (optional): { client_meeting: true, client_name } or { client_meeting: false }: the user's own say,
   // remembered by the server, after which the notes are written again with that template
   meetingNotes: (m, refresh = false, classify = null) => post("/api/meetings/notes", {
-    granola_id: m.granola_id, title: m.title, start: m.start, end: m.end || null, people: m.people || [], refresh,
+    granola_id: m.granola_id, ...(m.meet_id ? { meet_id: m.meet_id } : {}), // meet_id: a Google Meet call
+    title: m.title, start: m.start, end: m.end || null, people: m.people || [], refresh,
     ...(classify || {}),
   }, 300000),
   // -> { segments: [{ seconds, ts, speaker, text }], complete }
   meetingClientNames: () => get("/api/meetings/client-names"),
   meetingTranscript: (id) => getStrict(`/api/meetings/transcript?id=${encodeURIComponent(id)}`, 120000),
+  // Google Meet (backend/google_meet.py). Status -> { available, connected, google_email }
+  meetStatus: () => getStrict("/api/google/meet"),
+  meetConnect: () => post("/api/google/meet/connect", {}), // -> { redirect_url } (Google's consent page)
+  meetDisconnect: () => post("/api/google/meet", {}, undefined, "DELETE"),
+  // -> { date, calls: [{ id, title, code, link, start, end, people: [names] }] }
+  meetCallsOfDay: (iso) => getStrict(`/api/meet/day?date=${iso}`, 90000),
+  // -> { id, code, link, start, end, people: [{ name, joined, left }], recordings: [{ link, start, state }],
+  //      transcript_docs: [url], transcript: [{ speaker, text, start }], transcribing }
+  meetCall: (id) => getStrict(`/api/meet/call?id=${encodeURIComponent(id)}`, 120000),
+  meetFiles: (id) => getStrict(`/api/meet/files?id=${encodeURIComponent(id)}`, 60000), // -> { recordings, transcript_docs }
   // Tech & Automation only: Claude Code sessions in the EOD.
   // -> { connected, computers: [{ machine, connected_at, last_used_at }], last_upload_at, sessions_today }
   claudeCode: () => get("/api/claude-code"),

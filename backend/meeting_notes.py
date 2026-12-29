@@ -1,6 +1,6 @@
 """Meeting notes for the Meetings tab, in the Meeting Transcriber's format (ported from that project).
 
-For one Granola meeting this makes, from its FULL transcript:
+For one Granola meeting or Google Meet call this makes, from its FULL transcript:
 - notes in Markdown, one `## ` section per template section (templates/*.json, editable):
   wealth_meeting_template.json for a Relationship Manager's meeting with a client or prospect,
   standard_meeting.json for every other meeting;
@@ -11,7 +11,8 @@ For one Granola meeting this makes, from its FULL transcript:
 Where it is kept: RM client meetings go to the meeting history graph (meeting_graph.py, Neo4j) and are made once;
 other meetings are kept in memory for CACHE_SECONDS and made again after that.
 
-The transcript itself is never stored here: the Transcript tab reads it from Granola when it is opened.
+The transcript itself is never stored here: the Transcript tab reads it from Granola (or Google Meet, for
+ids starting with MEET_PREFIX) when it is opened.
 """
 import json
 import re
@@ -27,6 +28,7 @@ TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 CLIENT_TEMPLATE = "wealth_meeting_template.json"
 GENERAL_TEMPLATE = "standard_meeting.json"
 NOTES_VERSION = "transcriber-1"
+MEET_PREFIX = "meet-"  # meeting ids of Google Meet calls ("meet-" + the Meet API's conference record id)
 
 # Long transcripts are written up in parts and then merged (map-reduce), like the Meeting Transcriber.
 CHUNK_SIZE = 150_000           # ~2.5 hours of talk in one pass; longer meetings are written in parts
@@ -34,6 +36,7 @@ CHUNK_OVERLAP = 3_000
 TOPIC_LINE_CHARS = 280         # per transcript line in the topic / sentiment prompts (they need the flow, not every word)
 TOPIC_PROMPT_CHARS = 120_000
 MIN_TRANSCRIPT_CHARS = 200
+MIN_MEET_CHARS = 20            # Meet transcripts carry no empty-recording noise: even a short call gets notes
 CACHE_SECONDS = 6 * 3600
 CACHE_MAX = 300
 TONES = {"positive", "neutral", "mixed", "tense", "negative"}
@@ -188,9 +191,13 @@ def _meeting_block(meta: dict) -> str:
         lines.append(f"- Client: {meta['client_name']} ({meta.get('client_status') or 'client'})")
     if meta.get("people"):
         lines.append(f"- Invited / attending: {', '.join(meta['people'][:20])}")
-    lines.append("The transcript labels speakers by audio source: \"Microphone\" is the user's own device, \"System "
-                 "audio\" the other side of a call, sometimes with the speaker's name in brackets, e.g. "
-                 "\"System audio (Ravi Shah)\".")
+    if meta.get("source") == "meet":
+        lines.append("The transcript is Google Meet's own: each line is labelled with the speaker's name as Meet "
+                     "showed it (people who joined from a shared room may share one label).")
+    else:
+        lines.append("The transcript labels speakers by audio source: \"Microphone\" is the user's own device, \"System "
+                     "audio\" the other side of a call, sometimes with the speaker's name in brackets, e.g. "
+                     "\"System audio (Ravi Shah)\".")
     return "\n".join(lines)
 
 
@@ -565,18 +572,36 @@ def notes_for(user_id: str, meeting: dict, refresh: bool = False) -> dict:
         hit = stored()
         if hit:
             return hit
+        meet_id = meeting.get("meet_id")
+        if meet_id:  # a Google Meet call: transcript and who joined come from the Meet API
+            import google_meet
+            got = google_meet.transcript_text(user_id, meet_id)
+            people = merge_people(meeting.get("people"), got["people"])
+        else:
+            people = merge_people(meeting.get("people"), known_participants(user_id, mid))
         m = {"source_id": mid, "title": meeting.get("title") or "(no title)", "start": meeting["start"],
-             "end": meeting.get("end"),
-             "people": merge_people(meeting.get("people"), known_participants(user_id, mid))}
+             "end": meeting.get("end"), "people": people, "source": "meet" if meet_id else "granola"}
         override = get_override(user_id, mid)
         if override is not None:
             apply_override(user_id, m, override)
         elif is_rm:
             match_clients(user_id, [m])
-        transcript, complete = fetch_transcript(user_id, mid)
-        if len(transcript.strip()) < MIN_TRANSCRIPT_CHARS:
-            return {"meeting": _public_meeting(m), "error": "no_transcript",
-                    "message": "Granola has no transcript for this meeting (yet)."}
+        if meet_id:
+            transcript, complete = got["text"], got["complete"]
+        else:
+            transcript, complete = fetch_transcript(user_id, mid)
+        if len(transcript.strip()) < (MIN_MEET_CHARS if meet_id else MIN_TRANSCRIPT_CHARS):
+            if not meet_id:
+                message = "Granola has no transcript for this meeting (yet)."
+            elif got["transcribing"] or (m.get("end") is None):
+                message = ("Google is still making the transcript. It's ready a few minutes after transcripts are "
+                           "turned off or the call ends. Try again then.")
+            elif got["lines"]:
+                message = "The transcript of this call is too short to write notes from."
+            else:
+                message = ("Google Meet has no transcript for this call. It only makes one when someone turns on "
+                           "Transcripts (Activities → Transcripts) during the call.")
+            return {"meeting": _public_meeting(m), "error": "no_transcript", "message": message}
         advisor = get_display_name(user_id) or user_id.split("@")[0].replace(".", " ").title()
         if override is None and m.get("client_source") == "named":
             confirm_client(m, transcript, advisor, user_id)
@@ -737,8 +762,9 @@ def request_notes(user_id: str, meeting: dict, refresh: bool = False) -> dict:
                 job["result"] = notes_for(user_id, meeting, again)
             except Exception as e:  # noqa: BLE001 - shown on the page, which can try again
                 print(f"Meeting notes for {meeting['granola_id']} failed: {type(e).__name__}: {e}")
+                said = type(e).__name__ in ("NotConnected", "MeetError")  # Google Meet's own, safe-to-show messages
                 job["result"] = {"error": "failed",
-                                 "message": f"Couldn't write the notes ({type(e).__name__}). Try again."}
+                                 "message": str(e) if said else f"Couldn't write the notes ({type(e).__name__}). Try again."}
             with _cache_lock:
                 if not job.pop("again", False):
                     job["done"] = True
@@ -765,5 +791,9 @@ def transcript_for(user_id: str, granola_id: str) -> dict:
     """The Transcript tab: the meeting's whole transcript as segments, read from Granola (never stored)."""
     from meeting_metadata import fetch_transcript
 
+    if granola_id.startswith(MEET_PREFIX):  # a Google Meet call (see google_meet.py)
+        import google_meet
+        got = google_meet.transcript_text(user_id, granola_id[len(MEET_PREFIX):])
+        return {"segments": segments(got["text"]), "complete": got["complete"]}
     transcript, complete = fetch_transcript(user_id, granola_id)
     return {"segments": segments(transcript), "complete": complete}

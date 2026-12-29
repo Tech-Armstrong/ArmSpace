@@ -23,6 +23,7 @@ A Turn is {status: "done", reply, todos} or {status: "needs_approval", approvals
 """
 import json
 import os
+import re
 import socket
 import threading
 from contextlib import asynccontextmanager
@@ -43,6 +44,7 @@ if hasattr(time, "tzset"):  # Linux / macOS (Azure App Service); Windows uses th
     time.tzset()
 from datetime_tools import TZ  # noqa: E402 - India time (IST)
 import netfix  # noqa: E402,F401 - IPv4 first for every outgoing connection (see netfix.py)
+import requests
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -60,6 +62,7 @@ import composio_setup as cs
 import crew
 import db
 import eod
+import google_meet
 import google_signin
 import memory
 import clients
@@ -77,6 +80,7 @@ FRONTEND = ROOT.parent / "frontend" / "out"  # static Next.js export, built by `
 VERIFY_TOOLKIT = "gmail"  # signing in with Google through this toolkit proves who the user is
 # The address people open the app at, e.g. https://eod.yourcompany.com. Used for the sign-in return link.
 PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
+MEET_RECORD_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # conferenceRecords/<id>
 STARTED_AT = time.time()  # reported by /api/me so `npm run dev` can warn about a backend older than the code
 
 @asynccontextmanager
@@ -539,10 +543,13 @@ def _finish_google_sign_in(p: dict, code: str) -> tuple[str, str | None]:
 async def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
     """Google sends the browser back here after sign-in (or with ?error=access_denied if they cancelled)."""
     p = auth.take_pending(state)
-    if not p or p.get("toolkit") != "google":
+    if not p or p.get("toolkit") not in ("google", "google_meet"):
         return RedirectResponse("/?auth_error=expired", status_code=303)
     if error:
         return RedirectResponse("/?auth_error=cancelled", status_code=303)
+    if p["toolkit"] == "google_meet":
+        location = await run_in_threadpool(_finish_meet_connect, p, code, current_user(request))
+        return RedirectResponse(location, status_code=303)
     try:
         location, token = await run_in_threadpool(_finish_google_sign_in, p, code)
     except Exception as e:  # noqa: BLE001
@@ -552,6 +559,106 @@ async def google_callback(request: Request, state: str = "", code: str = "", err
     if token:
         _set_device_cookie(resp, request, token, p.get("remember", True))
     return resp
+
+
+def _finish_meet_connect(p: dict, code: str, device_user: str | None) -> str:
+    """Google sent the browser back from "Connect Google Meet": keep the refresh token if it's the right account."""
+    user_id = p["user_id"]
+    if device_user != user_id:  # the same signed-in device must finish what it started
+        return "/?auth_error=expired"
+    try:
+        address, tokens = google_signin.exchange(code, p.get("redirect_uri") or "", p.get("nonce") or "")
+    except google_signin.SignInError as e:
+        print(f"Connecting Google Meet for {user_id} didn't complete: {e}")
+        return f"/?auth_error={quote(e.code)}"
+    if address not in auth.mailboxes(user_id):
+        return f"/?auth_error=mismatch&got={quote(address or 'unknown')}"
+    granted = tokens.get("scope", "")
+    if google_meet.MEET_SCOPE not in granted.split():  # they unticked the Meet box on Google's page
+        return "/?auth_error=meet_scope"
+    if not tokens.get("refresh_token"):
+        return "/?auth_error=failed"
+    try:
+        google_meet.save(user_id, address, tokens["refresh_token"], granted)
+    except Exception as e:  # noqa: BLE001
+        print(f"Couldn't save the Google Meet access for {user_id}: {type(e).__name__}")
+        return "/?auth_error=failed"
+    with _lock:
+        _agents.pop(user_id, None)  # the assistant gets its Google Meet tools on next use
+    return "/?connected=google_meet"
+
+
+def _meet_user(request: Request) -> str:
+    user_id = current_user(request)
+    if not user_id:
+        raise HTTPException(401, "Please sign in again.")
+    return user_id
+
+
+async def _meet_call(fn, *args):
+    try:
+        return await run_in_threadpool(fn, *args)
+    except google_meet.NotConnected as e:
+        raise HTTPException(409, str(e)) from None
+    except google_meet.MeetError as e:
+        raise HTTPException(502, str(e)) from None
+    except requests.RequestException:
+        raise HTTPException(502, "Couldn't reach Google Meet. Try again.") from None
+
+
+@app.get("/api/google/meet")
+async def google_meet_status(request: Request):
+    """{available, connected, google_email}: is Google set up here, and has this person connected Meet."""
+    return await run_in_threadpool(google_meet.status, _meet_user(request))
+
+
+@app.post("/api/google/meet/connect")
+async def google_meet_connect(request: Request):
+    """Start Google's consent for reading Meet calls (and calendar titles), with offline access."""
+    user_id = _meet_user(request)
+    if not google_signin.enabled():
+        raise HTTPException(400, "Google isn't set up on this server yet (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).")
+    state = auth.new_pending(user_id, "google_meet")
+    nonce, redirect_uri = google_signin.new_nonce(), f"{app_base_url(request)}{google_signin.CALLBACK_PATH}"
+    auth.update_pending(state, nonce=nonce, redirect_uri=redirect_uri)
+    hint = user_id if user_id in auth.mailboxes(user_id) else sorted(auth.mailboxes(user_id))[0]
+    return {"redirect_url": google_signin.auth_url(state, nonce, redirect_uri, hint, scopes=google_meet.SCOPES,
+                                                   offline=True)}
+
+
+@app.delete("/api/google/meet")
+async def google_meet_disconnect(request: Request):
+    user_id = _meet_user(request)
+    await run_in_threadpool(google_meet.disconnect, user_id)
+    with _lock:
+        _agents.pop(user_id, None)
+    return {"connected": False}
+
+
+@app.get("/api/meet/day")
+async def meet_calls_of_day(request: Request, date: str):
+    """The signed-in person's Google Meet calls on one day (YYYY-MM-DD, India time), earliest first."""
+    user_id = _meet_user(request)
+    day = _iso(date)
+    return {"date": day.isoformat(), "calls": await _meet_call(google_meet.calls_of_day, user_id, day)}
+
+
+@app.get("/api/meet/files")
+async def meet_files(request: Request, id: str):
+    """One Meet call's recordings and transcript documents in Drive (links only)."""
+    user_id = _meet_user(request)
+    if not MEET_RECORD_ID.match(id or ""):
+        raise HTTPException(400, "Expected a Google Meet call id.")
+    return await _meet_call(google_meet.files, user_id, id)
+
+
+@app.get("/api/meet/call")
+async def meet_call(request: Request, id: str):
+    """One Meet call: who joined, recordings and the transcript (read from Google when opened, never stored)."""
+    user_id = _meet_user(request)
+    if not MEET_RECORD_ID.match(id or ""):
+        raise HTTPException(400, "Expected a Google Meet call id.")
+    return await _meet_call(google_meet.call, user_id, id)
 
 
 def _set_device_cookie(resp: Response, request: Request, token: str, remember: bool) -> None:
@@ -1072,12 +1179,17 @@ async def meeting_notes_view(request: Request):
     except ValueError:
         raise HTTPException(400, "Expected JSON.") from None
     gid = str((body or {}).get("granola_id") or "")
+    meet_id = str(body.get("meet_id") or "")
+    if meet_id:  # a Google Meet call: notes from its Meet transcript (google_meet.py)
+        if not MEET_RECORD_ID.match(meet_id):
+            raise HTTPException(400, "Expected a Google Meet call id.")
+        gid = f"{meeting_notes.MEET_PREFIX}{meet_id}"
     start = _when(body.get("start"))
     if not GRANOLA_ID.match(gid) or not start:
         raise HTTPException(400, "Expected a Granola meeting id and its start time.")
     people = [str(p)[:200] for p in (body.get("people") or [])[:40] if p]
     meeting = {"granola_id": gid, "title": str(body.get("title") or "")[:500], "start": start,
-               "end": _when(body.get("end")), "people": people}
+               "end": _when(body.get("end")), "people": people, **({"meet_id": meet_id} if meet_id else {})}
     refresh = bool(body.get("refresh"))
     if isinstance(body.get("client_meeting"), bool):  # the "Client meeting" switch: remember it, write them again
         name = str(body.get("client_name") or "").strip()[:255]
@@ -1116,8 +1228,13 @@ async def meeting_transcript(request: Request, id: str):
         raise HTTPException(400, "Expected a Granola meeting id.")
     try:
         return await run_in_threadpool(meeting_notes.transcript_for, user_id, id)
+    except google_meet.NotConnected as e:
+        raise HTTPException(409, str(e)) from None
+    except google_meet.MeetError as e:
+        raise HTTPException(502, str(e)) from None
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Couldn't read the transcript from Granola ({type(e).__name__}).") from None
+        where = "Google Meet" if id.startswith(meeting_notes.MEET_PREFIX) else "Granola"
+        raise HTTPException(502, f"Couldn't read the transcript from {where} ({type(e).__name__}).") from None
 
 
 @app.get("/api/leave")

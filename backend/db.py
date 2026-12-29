@@ -371,6 +371,18 @@ crew_settings = Table(
 )
 
 
+# Google Meet access a person gave ArmSpace (google_meet.py): their Google refresh token, encrypted, never shown.
+google_tokens = Table(
+    "google_tokens", metadata,
+    Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("google_email", Email, nullable=False),  # the Google account that gave access (one of the user's mailboxes)
+    Column("refresh_token", UText, nullable=False),  # Fernet-encrypted
+    Column("scopes", UText, nullable=False),  # space-separated, as Google granted them
+    Column("created_at", Stamp, nullable=False, default=utcnow),
+    Column("updated_at", Stamp, nullable=False, default=utcnow),
+    mysql_charset="utf8mb4",
+)
+
 def backend() -> str:
     """'url' (DATABASE_URL set), 'azuresql' (Azure SQL Database), 'd1' (Cloudflare D1) or 'mysql' (default)."""
     if os.getenv("DATABASE_URL"):
