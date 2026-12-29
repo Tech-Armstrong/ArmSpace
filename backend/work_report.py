@@ -52,9 +52,15 @@ RM_TEMPLATE = os.getenv("RM_WORK_REPORT_TEMPLATE",
 BACK_OFFICE_TEMPLATE = os.getenv("BACK_OFFICE_WORK_REPORT_TEMPLATE",
                                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
                                               "Back_Office_EOD_Report.xlsx"))
+# Research & Analytics: Date | Activity List | Brief Description of Activity | Activity Status, the date only on a
+# day's first task, one short line per task. Kept in the repo blank; a person's own running sheet is in work_reports.
+RESEARCH_TEMPLATE = os.getenv("RESEARCH_WORK_REPORT_TEMPLATE",
+                              os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
+                                           "Research_Analytics_EOD_Report.xlsx"))
 ROLE_TEMPLATES = {"Tech & Automation": TEMPLATE, "Intern": INTERN_TEMPLATE, "Relationship Manager": RM_TEMPLATE,
-                  "Back Office": BACK_OFFICE_TEMPLATE}
+                  "Back Office": BACK_OFFICE_TEMPLATE, "Research & Analytics": RESEARCH_TEMPLATE}
 GROUPED = {"Back Office"}  # sheets with a date row per day and the tasks under it (no date on the task rows)
+DATED_ONCE = {"Research & Analytics"}  # the date only on each day's first task (also when the sheet is still empty)
 ROLES = tuple(ROLE_TEMPLATES)  # whose EODs always carry their workbook
 TIMES_ONLY = {"Relationship Manager"}  # in the approval card only Start / End change; the rest comes from the report
 DAY_START = 10 * 60  # a sheet without Working Hours: the day starts at 10:00 (for Start / End in the approval card)
@@ -362,6 +368,21 @@ def is_grouped(ws, header: int, cols: dict) -> bool:
     return bool(days) and undated >= len(days)
 
 
+def dated_once(ws, header: int, cols: dict, last: int | None = None) -> bool:
+    """A sheet where only a day's FIRST task carries the date and the day's other tasks have none (Research &
+    Analytics). Unlike a grouped sheet there's no row with only the date."""
+    last = _last_row(ws, header, cols) if last is None else last
+    dated = undated = 0
+    for r in range(header + 1, last + 1):
+        if ws.cell(r, cols["activity"]).value in (None, "") and ws.cell(r, cols["description"]).value in (None, ""):
+            continue
+        if ws.cell(r, cols["date"]).value in (None, ""):
+            undated += 1
+        else:
+            dated += 1
+    return dated > 0 and undated > 0
+
+
 def _words(ws, header: int, last: int, col: int) -> list[str]:
     """A column's values in the sheet, most used first (its own spelling: 'SIP Start', 'Khushboo')."""
     from collections import Counter
@@ -465,9 +486,11 @@ def _status_bucket_of(value) -> str:
     return "completed" if v.startswith(("complete", "done")) else "wip"
 
 
-def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None) -> tuple[bytes, int]:
+def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None,
+         dated_first: bool | None = None) -> tuple[bytes, int]:
     """The workbook with `rows` as the work of `day` (replacing rows already there for that day at the end).
-    grouped: a sheet with a date row per day and the tasks under it (Back Office); None = tell from the sheet."""
+    grouped: a sheet with a date row per day and the tasks under it (Back Office); None = tell from the sheet.
+    dated_first: the date only on the day's first row (Research & Analytics); None = tell from the sheet."""
     from openpyxl import load_workbook
     from openpyxl.formula.translate import Translator
 
@@ -480,9 +503,16 @@ def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None) 
         wb.save(out)
         return out.getvalue(), n
     last = _last_row(ws, header, cols)
+    once = dated_first if dated_first is not None else dated_once(ws, header, cols, last)  # date on the first row only
 
     start = last + 1  # sending the same day again: overwrite its rows at the end of the table
-    while start - 1 > header and _as_date(ws.cell(start - 1, cols["date"]).value) == day:
+    if once:  # the day's block: back over the undated rows to the row with the date
+        r = last
+        while r > header and ws.cell(r, cols["date"]).value in (None, ""):
+            r -= 1
+        if r > header and _as_date(ws.cell(r, cols["date"]).value) == day:
+            start = r
+    while not once and start - 1 > header and _as_date(ws.cell(start - 1, cols["date"]).value) == day:
         start -= 1
     old_end = last
     # formatting comes from the row above; for an empty table, from the first (blank but formatted) table row
@@ -509,7 +539,7 @@ def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None) 
             if ws.row_dimensions[template].height:
                 ws.row_dimensions[r].height = ws.row_dimensions[template].height
         values = {
-            "date": datetime(day.year, day.month, day.day),
+            "date": datetime(day.year, day.month, day.day) if i == 0 or not once else None,
             "client": row.get("client") or "Internal",
             "assigned_by": _choice(row.get("assigned_by") or "", dropdowns.get("assigned_by", ([], None))[0]) or "-",
             "type": _choice(row.get("activity_type") or "", dropdowns.get("type", ([], None))[0], "Other") or "Other",
@@ -529,7 +559,7 @@ def fill(data: bytes, day: date, rows: list[dict], grouped: bool | None = None) 
         for key, value in values.items():
             if key in cols:
                 ws.cell(r, cols[key]).value = value
-        if not template or not ws.cell(r, cols["date"]).number_format.startswith(("d", "m", "y")):
+        if values["date"] and (not template or not ws.cell(r, cols["date"]).number_format.startswith(("d", "m", "y"))):
             ws.cell(r, cols["date"]).number_format = "dd-mmm-yyyy"
         for key in ("time", "start", "end"):
             if key in cols:
@@ -783,7 +813,8 @@ def rows_from_table(body_html: str) -> list[dict]:
 def rows_for_report(body_html: str, model_rows, sheet_words: bool = False) -> list[dict]:
     """The rows to write: one per heading of the report as it will be sent. The model's own rows (if any) fill in
     time taken, status and next plan for the heading they match; anything they don't cover comes from the body.
-    sheet_words (RMs, whose sheet has its own short style, e.g. "Review" / "SIP start"): one model row per heading
+    sheet_words (RMs and Research & Analytics, whose sheets have their own short style, e.g. "Review" / "SIP start",
+    one-line descriptions): one model row per heading
     in order, and the row's Activity and Description are the model's, not the email's heading and paragraph."""
     rows = rows_from_body(body_html)
     given = clean_rows(model_rows)

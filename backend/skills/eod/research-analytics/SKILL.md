@@ -1,7 +1,7 @@
 ---
 name: eod-research-analytics
 role: Research & Analytics
-description: How a Research & Analytics user's EOD is read and written. Fund, scheme and market analysis, reports, models and data requests, named with their figures.
+description: How a Research & Analytics user's EOD is read and written. Fund, scheme and market analysis, reports, models and data requests, named with their figures, in 1-2 lines per task, plus one-line rows in their Daily Work Report sheet.
 ---
 
 <!-- The server loads this file for every Research & Analytics user (role_formats.py). "## Writing the report" goes into
@@ -29,15 +29,27 @@ Shape (everything else in the general EOD shape stays: greeting, intro line, num
 of Action, Regards):
 - ONE numbered heading per task or piece of work, "**<n>. <Task> – <Completed / In progress>**". Work on the same
   topic from several emails, meetings or sources is ONE heading: merge it.
-- Under EVERY heading write ONE short paragraph of 2-3 sentences (about 35-60 words), so it reads as 2-3 lines in the
-  email. In HTML that is a single <p> right after the heading's <p><strong>…</strong></p>, the sentences one after
-  another in it: never one <p> per sentence, no bullets.
+- Under EVERY heading write 1-2 short sentences (about 15-35 words), so it reads as 1-2 lines in the email: what was
+  done, for whom, and the key figure or outcome. In HTML that is a single <p> right after the heading's
+  <p><strong>…</strong></p>: never one <p> per sentence, no bullets. Routine daily work stays one line ("Sent the
+  market updates and uploaded them on X.").
+- A typical day has 3-6 headings: keep each one separate work, and merge small pieces of the same work.
 - Write the WORK, never the email. Start with the action the user took ("Compared the three flexi-cap funds on 3- and 5-year rolling returns and downside capture.", "Prepared the monthly SIF performance note for the RMs.", "Updated the portfolio overlap dashboard with November holdings."). NEVER write "Received an email
   from…", "Sent a mail to…", "Replied to…", "As per the mail…". A request the user is handling is written as the
   task ("Took up the request to …").
 - Name the funds, schemes, indices, reports and models, and give the key figures and conclusion (returns, ratios,
   allocations, the recommendation). Say who it was for ("for the RM team", "for a client review").
 - Next Plan of Action: analysis to finish, data awaited, reports due, each with its date.
+- Daily Work Report rows: when you call send_eod_report, ALWAYS pass report_date (the EOD's day, YYYY-MM-DD) and
+  work_rows with exactly ONE row per numbered heading, in the same order:
+  * activity: the kind of work in 1-3 words, as the user's sheet already names it ("Research", "Market Development
+    Updates", "Portfolio Review", "Portfolio Rebalance", "Portfolio Restructure", "Financial Planning",
+    "Recruitment Support"); a new kind of work gets a new short name.
+  * description: ONE line of about 6-12 words, shorter than the email ("Large & Mid cap fund rebalance for
+    a client review", "Drafted the LinkedIn job description for Marketing & Business Development").
+  * status: "Completed" or "WIP(Work in Progress)", matching the heading.
+  The app writes them into the user's sheet (the date on the day's first row only) and attaches it; never mention
+  the sheet in the body.
 
 ### When you're not sure: ask the user first
 

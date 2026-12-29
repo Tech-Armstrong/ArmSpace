@@ -190,7 +190,9 @@ def _work_rows(user_id: str, args: dict) -> list[dict]:
         return work_report.with_times(_work_rows(user_id, {**args, "final_rows": None}), args["final_rows"])
     if not _uses_work_report(user_id):
         return work_report.clean_rows(args.get("work_rows"))
-    rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"), sheet_words=times_only)
+    # RMs and Research & Analytics keep their sheet's own short style: the model's Activity and one-line Description
+    short = times_only or role in work_report.DATED_ONCE
+    rows = work_report.rows_for_report(final_body(args.get("body_html", "")), args.get("work_rows"), sheet_words=short)
     doc = work_report.get(user_id) if rows else None
     hours = work_report.working_hours(doc["data"]) if doc and "start" in work_report.describe(doc["data"])["columns"] else None
     if times_only and not hours:  # RMs set Start / End in the card even when their sheet only has Execution Time
@@ -242,8 +244,10 @@ def filled_work_report(user_id: str, args: dict) -> "tuple[object, list[dict], b
     doc = work_report.get(user_id) if rows else None
     if not doc:
         return None
-    grouped = True if auth.get_role(user_id) in work_report.GROUPED else None
-    return day, rows, work_report.fill(doc["data"], day, rows, grouped=grouped)[0]
+    role = auth.get_role(user_id)
+    grouped = True if role in work_report.GROUPED else None
+    dated_first = True if role in work_report.DATED_ONCE else None
+    return day, rows, work_report.fill(doc["data"], day, rows, grouped=grouped, dated_first=dated_first)[0]
 
 
 def _work_report_file(user_id: str, args: dict) -> "tuple[Path, bytes] | None":
@@ -410,6 +414,35 @@ def _back_office_rows_doc(user_id: str) -> str:
         rms=f" ({quote(words['assigned_by'])})" if words.get("assigned_by") else "")
 
 
+RESEARCH_ROWS_DOC = """
+            work_rows: REQUIRED for this user (Research & Analytics): exactly one row per numbered heading, in order,
+                {{activity, description, status}}. activity: the kind of work in one to three words, in the words of
+                the user's own sheet{activities}; a new kind of work may get a new short name. description: ONE short
+                line of about 6-12 words saying what was done and for whom, e.g. "Large & Mid cap fund rebalance for
+                a client review" or "Home loan prepayment schedule versus investing comparison"; never the email paragraph.
+                status: {statuses}. The app writes the rows into the user's Daily Work Report workbook (the date on
+                the day's first row) and attaches it; never mention it in the body."""
+
+
+def _research_rows_doc(user_id: str) -> str:
+    """The Research & Analytics contract, with the Activity words and statuses of their own sheet."""
+    import work_report
+
+    words, lists = {}, {}
+    doc = work_report.get(user_id)
+    if doc:
+        try:
+            words = work_report.sheet_words(doc["data"], limit=25)
+            lists = work_report.dropdown_lists(doc["data"])
+        except ValueError:
+            pass
+    quote = lambda xs: ", ".join(f'"{x}"' for x in xs)
+    return RESEARCH_ROWS_DOC.format(
+        activities=f" (used so far: {quote(words['activity'])})" if words.get("activity")
+        else ', e.g. "Research", "Market Development Updates", "Portfolio Review", "Portfolio Rebalance"',
+        statuses=" or ".join(f'"{x}"' for x in (lists.get("status") or ["Completed", "WIP(Work in Progress)"])))
+
+
 def eod_tools(user_id: str) -> list:
     @tool(TOOL_NAME)
     def send_eod_report(subject: str, body_html: str, extra_cc: list[str] | None = None,
@@ -453,6 +486,7 @@ def eod_tools(user_id: str) -> list:
             role = auth.get_role(user_id)
             rows_doc = (_intern_rows_doc(user_id, role) if role == "Intern" else _rm_rows_doc(user_id)
                         if role == "Relationship Manager" else _back_office_rows_doc(user_id)
-                        if role == "Back Office" else TECH_ROWS_DOC)
+                        if role == "Back Office" else _research_rows_doc(user_id)
+                        if role == "Research & Analytics" else TECH_ROWS_DOC)
             send_eod_report.description = doc[:start].rstrip() + rows_doc
     return [send_eod_report, save_my_name]
