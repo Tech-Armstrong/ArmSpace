@@ -1543,7 +1543,7 @@ def connect_database():
 
 
 def _summary_scheduler(stop: threading.Event) -> None:
-    """Every 30 minutes: nightly daily summaries and month-end consolidation (see summaries.py)."""
+    """Every 30 minutes: month-end consolidation of the sent EODs (see summaries.py), meeting analysis, GitHub."""
     stop.wait(60)  # let the server finish starting
     while not stop.is_set():
         try:

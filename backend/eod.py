@@ -169,6 +169,20 @@ def _report_day(value, subject: str = "") -> "date | None":
     return datetime.now(TZ).date()
 
 
+def _store_sent(user_id: str, subject: str, body_html: str, report_date: str | None) -> None:
+    """Keep a sent EOD as that day's row in daily_summaries (plain text, subject first; replaces an earlier send)."""
+    import html as htmllib
+
+    import summaries
+
+    text = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", final_body(body_html))
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h\d|blockquote|table)>", "\n", text)
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = "\n".join(" ".join(line.split()) for line in text.splitlines())
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    summaries.save_daily(user_id, _report_day(report_date, subject), f"{subject.strip()}\n\n{text}".strip(), "eod")
+
+
 def _uses_work_report(user_id: str) -> bool:
     """Tech & Automation, Intern, Relationship Manager and Back Office EODs always carry their work report sheet."""
     import work_report
@@ -298,6 +312,10 @@ def send(user_id: str, subject: str, body_html: str, extra_cc: list[str] | None 
     if data.get("successful") is False or data.get("error"):
         return {"sent": False, "error": str(data.get("error") or "Gmail did not accept the email.")}
     clear_attachments(user_id)  # sent: the next EOD starts without attachments
+    try:  # the EOD is stored only now that it was sent (the dashboard and monthly summaries read it)
+        _store_sent(user_id, subject, body_html, report_date)
+    except Exception as e:  # noqa: BLE001 - it was sent; storing it must not turn that into an error
+        print(f"Couldn't store the sent EOD for {user_id}: {type(e).__name__}: {e}")
     if workbook:  # the filled-in workbook is the starting point for the next EOD
         import work_report
 

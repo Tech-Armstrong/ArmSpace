@@ -21,7 +21,7 @@ composio-agent-template/
 | `migrate_to_azure.py` | One-time copy of all MySQL or D1 data into Azure SQL Database |
 | `d1.py` | Cloudflare D1 driver: runs SQL over D1's HTTPS API for SQLAlchemy |
 | `migrate_to_d1.py` | One-time copy of all MySQL data into D1 |
-| `summaries.py` | Daily and monthly summaries: storage, the `month-summarizer` subagent, and the nightly/month-end job |
+| `summaries.py` | Saved EODs (one per sent day) and monthly summaries: storage, the `month-summarizer` subagent, and the month-end job |
 | `company_holidays.py` | Company holidays: reading PDF/Excel/CSV lists, the `holidays/` folder, storage |
 | `day_mail.py` | `read_day_emails`: reads a day's received and sent mail completely (every thread, every message, quoted and forwarded parts) and returns notes per conversation |
 | `eod.py` | Sending EOD reports: recipients (reporting manager + fixed list), attachments, the `send_eod_report` tool |
@@ -395,17 +395,16 @@ Every Relationship Manager's Granola meetings with a client or prospect are summ
 In Neo4j Browser, `CALL db.schema.visualization()` shows the model, and e.g. `MATCH (u:User {id: $rm})-[:HAS_MEETING]->(m)-[:WITH_CLIENT]->(c:Client) WHERE c.name CONTAINS 'Mehta' RETURN m ORDER BY m.start DESC` one client's history.
 
 ## Daily and monthly summaries
-Each person's email is summarized per day and consolidated per month, in MySQL:
+Each person's sent EODs are kept per day and consolidated per month, in the database:
 
-- **`daily_summaries`**: one row per person per day: `user_id` (their email), `summary_date`, `summary`, and `source` (`chat` if they asked for it, `auto` if the nightly job made it). Asking again for the same day replaces that day's row.
+- **`daily_summaries`**: one row per person per day, only for days whose EOD was **sent**: `user_id` (their email), `summary_date`, `summary` (the report as sent, subject first) and `source` (`eod`; older rows may say `chat` or `auto`). Sending again for the same day replaces that day's row.
 - **`monthly_summaries`**: one row per person per month: `user_id`, `month` (stored as the 1st, e.g. `2026-11-01` for November 2026), the consolidated `summary` and `days_included`.
 
 The email is the primary key of `users`. The two summary tables key on (email, date) and (email, month), because each person has many days and months. Dates are stored as MySQL `DATE` values and shown as `DD-MM-YYYY` (for example `16-11-2026`).
 
 How rows get filled:
-1. **When someone summarizes a day**, from the day rail or by asking ("summarize 16 nov"), the assistant saves that summary for that date.
-2. **Every night after 23:00 India time**, the server summarizes the day for everyone who signed in with Google and has no row yet, and catches up yesterday if the server was off. This reads mail and costs model calls per person per day. Turn it off with `AUTO_DAILY_SUMMARIES=false`.
-3. **When a month ends**, the `month-summarizer` subagent consolidates its daily rows into `monthly_summaries`: an overview, the main topics, key dates and anything still open. It reads only the saved daily summaries, not the mailbox. If more days are saved later, the month is rebuilt. The same subagent handles "summarize November" or "consolidate this month" in chat.
+1. **When someone sends their EOD** (after Gmail accepts it), the report is saved for its day. Nothing else saves a day: summarizing a day's emails or drafting an EOD without sending it stores nothing, and there is no nightly job writing EODs.
+2. **When a month ends**, the `month-summarizer` subagent consolidates its daily rows into `monthly_summaries`: an overview, the main topics, key dates and anything still open. It reads only the saved daily summaries, not the mailbox. If more days are saved later, the month is rebuilt. The same subagent handles "summarize November" or "consolidate this month" in chat.
 
 In chat people can also ask "how was November?" (answered from saved summaries first) or "consolidate this month".
 
@@ -414,7 +413,7 @@ Leave days come from:
 - **Crew**: apply for leave there; once it's approved, those working days are marked as leave. The EOD rail shows them as **On leave** and skips them.
 - **Chat**: "I wasn't off on the 14th" or past days that need skipping without a request. The assistant uses its `mark_leave` tool.
 
-Leave days are stored in `leave_days` and skipped everywhere: they can't be summarized from the rail, the nightly job doesn't summarize them, EOD and weekly reports leave them out, and the monthly summary doesn't count them as missing (it lists them in one line at the end). If you ask about a leave day directly, the assistant says it's marked as leave and asks whether to summarize it anyway.
+Leave days are stored in `leave_days` and skipped everywhere: they can't be summarized from the rail, EOD and weekly reports leave them out, and the monthly summary doesn't count them as missing (it lists them in one line at the end). If you ask about a leave day directly, the assistant says it's marked as leave and asks whether to summarize it anyway.
 
 ### Company holidays
 One holiday list for the whole company, in the `holidays` table.
@@ -422,7 +421,7 @@ One holiday list for the whole company, in the `holidays` table.
 - **HR upload**: people whose role is **Human Resources** upload it in **Crew → Admin → Holidays & reports** (the EOD rail only lists the upcoming holidays). The file is read straight away, replaces the holidays for the years it covers, and is saved into `backend/holidays/`. Other roles can't upload: the server checks the role, not just the UI.
 - **File format**: one holiday per line or row with a date and a name, e.g. `16 February 2026 Monday Maha Shivaratri`, `16-02-2026, Maha Shivaratri` or `2026-02-16,Maha Shivaratri`. Numeric dates are read day first.
 
-Holidays show in the calendar with their name, can't be summarized, and are skipped like leave days: no nightly summary, not part of EOD, weekly or monthly reports, and never counted as missing. The monthly summary lists them in one line. Everyone sees the next few holidays in the rail. To keep the files elsewhere, set `HOLIDAYS_DIR`.
+Holidays show in the calendar with their name, can't be summarized, and are skipped like leave days: not part of EOD, weekly or monthly reports, and never counted as missing. The monthly summary lists them in one line. Everyone sees the next few holidays in the rail. To keep the files elsewhere, set `HOLIDAYS_DIR`.
 
 ### Database tools the assistant can use
 The assistant doesn't write raw SQL. It has three structured tools, always limited to the signed-in person's own rows (the code adds `user_id`, the model can't choose it):
@@ -430,12 +429,12 @@ The assistant doesn't write raw SQL. It has three structured tools, always limit
 | Tool | What it does | Tables |
 |---|---|---|
 | `fetch_records` | Read rows with filters (`column`, `__gte`, `__lte`, `__gt`, `__lt`, `__contains`, `__in`), sorting and a limit (max 100) | `daily_summaries`, `monthly_summaries`, `leave_days`, `conversations`, `messages` |
-| `insert_record` | Add a row | `daily_summaries`, `monthly_summaries` |
+| `insert_record` | Add a row | `monthly_summaries` (a day's row comes only from sending its EOD) |
 | `update_records` | Change rows. **Asks for approval first**, showing what will change | `daily_summaries`, `monthly_summaries` |
 
 Sign-in tables (`users`, `devices`, `connected_accounts`) and `memories` are never reachable from these tools, and there is no delete. Dates can be given as `16-11-2026`, `16 nov` or `today`, and come back as `DD-MM-YYYY`. To allow another table or column, add it to `TABLES` in `db_tools.py`.
 
-Settings in `backend/.env`: `DAILY_SUMMARY_HOUR` (default 23), `AUTO_DAILY_SUMMARIES` (default true) and `SUMMARY_SCHEDULER` (`off` disables the background job). The job runs inside `python server.py`, every 30 minutes, so the server must be running for it to happen.
+Settings in `backend/.env`: `SUMMARY_SCHEDULER` (`off` disables the background job). The job runs inside `python server.py`, every 30 minutes, so the server must be running for it to happen.
 
 ## Memory across chats
 The assistant remembers things between chats and restarts, separately for each user, in the MySQL table `memories` (one markdown document per person):

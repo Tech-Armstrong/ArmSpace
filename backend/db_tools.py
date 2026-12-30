@@ -20,9 +20,9 @@ from datetime_tools import parse_day
 # table -> rights. "read"/"insert"/"update" list the columns each action may use. user_id is handled automatically.
 TABLES = {
     "daily_summaries": {
-        "about": "one email summary per day (summary_date) for this user",
+        "about": "the EOD this user sent, one per day (summary_date); added only by sending an EOD",
         "read": ["summary_date", "summary", "source", "created_at", "updated_at"],
-        "insert": ["summary_date", "summary", "source"],
+        "insert": [],
         "update": ["summary", "source"],
     },
     "monthly_summaries": {
@@ -208,12 +208,13 @@ def make_db_tools(user_id: str) -> list:
 
     @tool
     def insert_record(table: str, values: dict) -> dict:
-        """Add one row for the user (daily_summaries or monthly_summaries). Dates as '16-11-2026'.
-        For a day or month that already has a row, use update_records instead.
+        """Add one row for the user: a monthly summary (monthly_summaries). Dates as '16-11-2026'. A day's row
+        (daily_summaries) is added only by sending that day's EOD, never with this tool. For a month that already
+        has a row, use update_records instead.
 
         Args:
-            table: daily_summaries or monthly_summaries.
-            values: Column -> value, e.g. {"summary_date": "16-11-2026", "summary": "...", "source": "chat"}.
+            table: monthly_summaries.
+            values: Column -> value, e.g. {"month": "11-2026", "summary": "...", "days_included": 20}.
         """
         return run(insert, table, values)
 

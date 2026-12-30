@@ -1,22 +1,20 @@
-"""Daily email summaries per user, and a consolidated summary per month.
+"""Each person's sent EODs per day, and a consolidated summary per month.
 
 Tables (see db.py):
-    daily_summaries    (user_id, summary_date)  -> summary      one row per user per day
+    daily_summaries    (user_id, summary_date)  -> summary      one row per user per day: the EOD they sent
     monthly_summaries  (user_id, month)         -> summary      built from that month's daily rows
 
 How rows get there:
-- The assistant calls `save_daily_summary` whenever it summarizes one day's emails (from the day rail or chat).
-- `run_due_jobs()` (called every 30 minutes by server.py):
-    * after DAILY_SUMMARY_HOUR (India time) it summarizes today for every signed-in user that has no row yet,
-      and catches up yesterday if the server was off;
-    * once a month is over, it consolidates that month's daily summaries into monthly_summaries.
+- Only when someone sends their EOD (eod.send, after Gmail accepted it): the report as sent, for its day
+  (source "eod"). Sending again for the same day replaces it. Nothing is stored for a day whose EOD wasn't sent:
+  no nightly job writes EODs, and the assistant doesn't save day summaries on its own.
+- `run_due_jobs()` (called every 30 minutes by server.py): once a month is over, it consolidates that month's
+  saved EODs into monthly_summaries.
 Dates are shown as DD-MM-YYYY everywhere.
 """
 import calendar
 import logging
-import os
 import threading
-import uuid
 from datetime import date, datetime, timedelta
 
 from langchain_core.messages import HumanMessage
@@ -29,8 +27,6 @@ from datetime_tools import TZ, parse_day
 
 log = logging.getLogger("summaries")
 
-DAILY_SUMMARY_HOUR = int(os.getenv("DAILY_SUMMARY_HOUR", "23"))  # India time; nightly summary runs after this hour
-AUTO_DAILY = os.getenv("AUTO_DAILY_SUMMARIES", "true").lower() not in {"0", "false", "no", "off"}
 _job_lock = threading.Lock()
 
 
@@ -242,21 +238,6 @@ def consolidate_month(user_id: str, month: date, llm=None) -> dict | None:
 # ---------- tools for the agent (bound to one user) ----------
 def summary_tools(user_id: str) -> list:
     @tool
-    def save_daily_summary(day: str, summary: str) -> str:
-        """Save the summary of ONE day's emails so it is kept for later and for the monthly summary.
-
-        Call this every time you summarize the emails of a single day (e.g. 'summarize 16 nov', 'today's emails'),
-        with exactly the summary you show the user. Saving again for the same day replaces the old one.
-
-        Args:
-            day: The day the summary covers, e.g. '16-11-2026', '16 nov', 'today', 'yesterday'.
-            summary: The summary text (markdown).
-        """
-        d = parse_day(day)
-        save_daily(user_id, d, summary, "chat")
-        return f"Saved the summary for {fmt(d)}."
-
-    @tool
     def get_saved_summaries(start: str, end: str | None = None) -> dict:
         """Read summaries already saved for a day or a date range, plus monthly summaries for months in the range,
         the user's leave days and company holidays in the range.
@@ -309,7 +290,7 @@ def summary_tools(user_id: str) -> list:
             return f"Nothing to change for {span}."
         return f"{'Marked' if on_leave else 'Removed'} leave for {span} ({len(changed)} day{'s' if len(changed) != 1 else ''})."
 
-    return [save_daily_summary, get_saved_summaries, mark_leave]
+    return [get_saved_summaries, mark_leave]
 
 
 # ---------- background jobs ----------
@@ -320,28 +301,9 @@ def _signed_in_users() -> list[str]:
         return [r.user_id for r in c.execute(select(t.c.user_id).where(t.c.toolkit == "gmail")).all()]
 
 
-def _has_daily(user_id: str, d: date) -> bool:
-    return bool(get_daily(user_id, d, d))
-
-
-def _auto_summarize_day(agent_for, user_id: str, d: date) -> None:
-    """Ask the user's agent for that day's summary in a throwaway thread and store the reply."""
-    agent = agent_for(user_id)
-    config = {"configurable": {"thread_id": f"auto-{uuid.uuid4().hex}"}}
-    prompt = (
-        f"Summarize the emails I received on {d.strftime('%d %B %Y')}. This is an automatic nightly summary: "
-        "only read, do not send or change anything, and do not ask questions. If there were no emails, say so in one line."
-    )
-    result = agent.invoke({"messages": [HumanMessage(prompt)]}, config)
-    if result.get("__interrupt__"):
-        log.warning("Nightly summary for %s on %s wanted an approval; skipped.", user_id, fmt(d))
-        return
-    if not _has_daily(user_id, d):  # the agent may already have saved it with save_daily_summary
-        save_daily(user_id, d, result["messages"][-1].text, "auto")
-
-
 def run_due_jobs(agent_for, now: datetime | None = None) -> dict:
-    """Do whatever is due. Safe to call often; each step checks the database first."""
+    """Do whatever is due: consolidate last month's saved EODs. Safe to call often; it checks the database first.
+    (`agent_for` is unused now that no EOD is written automatically; kept so the scheduler's call stays the same.)"""
     if not _job_lock.acquire(blocking=False):
         return {"skipped": "already running"}
     done = {"daily": 0, "monthly": 0, "errors": 0}
@@ -349,17 +311,6 @@ def run_due_jobs(agent_for, now: datetime | None = None) -> dict:
         now = now or datetime.now(TZ)
         today = now.date()
         for user_id in _signed_in_users():
-            if AUTO_DAILY:
-                due = [today - timedelta(days=1)] + ([today] if now.hour >= DAILY_SUMMARY_HOUR else [])
-                for d in due:
-                    # leave days and company holidays are skipped
-                    if not _has_daily(user_id, d) and not is_leave(user_id, d) and not company_holidays.name_on(d):
-                        try:
-                            _auto_summarize_day(agent_for, user_id, d)
-                            done["daily"] += 1
-                        except Exception:
-                            done["errors"] += 1
-                            log.exception("Nightly summary failed for %s on %s", user_id, fmt(d))
             last_month = month_start(month_start(today) - timedelta(days=1))
             existing = get_monthly(user_id, last_month)
             stored_days = len(get_daily(user_id, last_month, month_end(last_month)))

@@ -133,7 +133,7 @@ daily_summaries = Table(
     Column("user_id", Email, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("summary_date", Day, primary_key=True),  # India date the emails arrived; shown as DD-MM-YYYY
     Column("summary", LongText, nullable=False),
-    Column("source", Str(16), nullable=False, default="chat"),  # "chat" (user asked) | "auto" (nightly job)
+    Column("source", Str(16), nullable=False, default="eod"),  # "eod": sent EOD (older rows: "chat", "auto")
     Column("created_at", Stamp, nullable=False, default=utcnow),
     Column("updated_at", Stamp, nullable=False, default=utcnow),
     mysql_charset="utf8mb4",
