@@ -14,9 +14,13 @@ someone renames one project to the other's name and merges them: the old name is
   last 14 days, else "On hold";
 - description: from the project's README (sent by the uploader), unless someone writes one;
 - deliverables (with due dates): ONE list per project for the whole team. Anyone can add, edit or tick one; a
-  ticked deliverable shows who ticked it (done_by); GitHub commits tick them too, for whoever made the commit
-  (github_sync.py). Each member also has an agenda (a to-do list) on it;
+  ticked deliverable shows who ticked it (done_by); GitHub commits tick them too (github_sync.py), with no name
+  until someone picks who did it ("Who did this?": a team member or Other, set_credit). Each member also has an
+  agenda (a to-do list) on it;
 - members: every team member, with their first and last activity on it.
+What each person sees: a team member sees only their own progress: the deliverables credited to them, plus the
+GitHub ones that have no name yet (so they can claim theirs), and only themselves among the members. Everyone else
+who can open the Workbench (the team login, leadership) sees the whole team.
 Choices made in the Workbench (name, status, start date) are shared by the whole team (`workbench_projects`), and so
 is each project's architecture diagram (see architecture.py).
 Projects seen only in uploaded sessions (people on uploader version 1) are shown too.
@@ -41,6 +45,7 @@ from armspace_claude_sync import is_ignored
 from datetime_tools import TZ
 
 ROLE = "Tech & Automation"
+OTHER = "other"  # "Who did this?" -> Other: someone outside the team list (credited to nobody on the team)
 STATUSES = ["Planned", "In progress", "On hold", "Done"]
 ACTIVE_DAYS = 14
 MAX_ITEMS = 200
@@ -245,11 +250,25 @@ def store_projects(user_id: str, projects: list) -> int:
 
 
 # ---------- the board ----------
+def own_view(viewer: str | None, members: list[dict] | None = None) -> bool:
+    """True when `viewer` sees only their own progress: a person on the team (not the team login, not leadership)."""
+    ids = {m["id"] for m in (team() if members is None else members)}
+    return bool(viewer) and viewer.lower() in ids
+
+
+def visible(item: dict, viewer: str) -> bool:
+    """In a team member's own view: credited to them, or a GitHub deliverable nobody has named yet."""
+    who = _credited(item)
+    return who == viewer or (who is None and bool(item.get("commits")))
+
+
 def board(viewer: str | None = None) -> dict:
-    """The whole team's projects: {statuses, team, projects: [{key, name, folder, start_date, status, members, ...}]}."""
+    """The team's projects: {statuses, team, credit_options, projects: [{key, name, folder, start_date, status,
+    members, ...}]}. A team member (own_view) gets only their own progress; anyone else, the whole team."""
     _migrate_keys()
     _purge_ignored()
     members = team()
+    mine = viewer.lower() if own_view(viewer, members) else None
     ids = [m["id"] for m in members]
     p, s, w, tok = db.claude_projects, db.claude_sessions, db.workbench_projects, db.claude_tokens
     with db.engine().connect() as c:
@@ -378,9 +397,18 @@ def board(viewer: str | None = None) -> dict:
         })
     _fill_commit_notes(out)
     out.sort(key=lambda x: x["last_active"] or "", reverse=True)
+    if mine:  # a team member: only their own progress
+        for x in out:
+            x["deliverables"] = [i for i in x["deliverables"] if visible(i, mine)]
+            x["members"] = [m for m in x["members"] if m["id"] == mine]
+            x["sessions"] = sum(m["sessions"] for m in x["members"])
     return {
         "statuses": STATUSES,
-        "team": [{**m, "connected": m["id"] in connected, "you": m["id"] == viewer} for m in members],
+        "team": [{**m, "connected": m["id"] in connected, "you": m["id"] == viewer} for m in members
+                 if not mine or m["id"] == mine],
+        "own_view": bool(mine),
+        # "Who did this?" on a GitHub deliverable: everyone on the team, then Other
+        "credit_options": [{"id": m["id"], "name": m["name"]} for m in members] + [{"id": OTHER, "name": "Other"}],
         "projects": out,
     }
 
@@ -539,6 +567,7 @@ def _named(items: list[dict], names: dict) -> list[dict]:
     out = []
     for i in items:
         i = dict(i)
+        names = {OTHER: "Other", **names}
         if i.get("done_by"):
             i["done_by_name"] = names.get(i["done_by"]) or i["done_by"].split("@")[0].replace(".", " ").title()
         if i.get("owner"):
@@ -557,12 +586,14 @@ def _merge_deliverables(current: list[dict], submitted: list[dict], seen, user_i
     out = []
     for item in submitted:
         prev = before.get(item["id"]) or {}
-        item["owner"] = prev.get("owner") or member or user_id
+        # an item already on the list keeps whose it is (a GitHub one with no name stays unnamed until someone
+        # picks "Who did this?"); a new one is for whoever adds it
+        item["owner"] = prev.get("owner") if prev else (member or user_id)
         if prev.get("source"):
             item["source"] = prev["source"]
         if item["done"]:
-            if prev.get("done") and prev.get("done_by"):
-                item["done_by"], item["done_at"] = prev["done_by"], prev.get("done_at")
+            if prev.get("done"):  # ticked before: by whoever it was (a GitHub one may have no name yet)
+                item["done_by"], item["done_at"] = prev.get("done_by"), prev.get("done_at")
             else:  # ticked now: by whoever ticked it
                 item["done_by"], item["done_at"] = user_id, today
         out.append(item)
@@ -709,6 +740,8 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
         if diagram:
             diagram.update(updated_by=user_id, updated_at=_iso_z(db.utcnow()))
         values["architecture"] = json.dumps(diagram, ensure_ascii=False) if diagram else None
+    if "credit" in changes:  # "Who did this?" on one deliverable: its own small change
+        return set_credit(user_id, key, changes["credit"])
     lists = {f: _clean_items(changes[f], with_due=True) for f in ("agenda", "deliverables") if f in changes}
     member = str(changes.get("member") or "").strip().lower()
     team_ids = {m["id"] for m in team()} if member else set()
@@ -760,6 +793,38 @@ def update_project(user_id: str, key: str, changes: dict) -> dict:
             c.execute(update(w).where(w.c.key == key).values(**values))
         else:
             c.execute(w.insert().values(key=key, **values))
+    return next(p for p in board(user_id)["projects"] if p["key"] == key)
+
+
+def set_credit(user_id: str, key: str, credit) -> dict:
+    """"Who did this?": who made the work behind one deliverable (a team member, OTHER, or None to clear it).
+    credit = {id: deliverable id, to: member id | "other" | None}. A ticked one counts as done by them, an open one
+    as theirs. A team member (own_view) can name only what has no name yet or is theirs."""
+    if not isinstance(credit, dict) or not str(credit.get("id") or "").strip():
+        raise ValueError("Say which deliverable.")
+    members = team()
+    to = str(credit.get("to") or "").strip().lower() or None
+    if to is not None and to != OTHER and to not in {m["id"] for m in members}:
+        raise ValueError("Pick someone from the team, or Other.")
+    mine = user_id.lower() if own_view(user_id, members) else None
+    w = db.workbench_projects
+    with db.engine().begin() as c:
+        rows = c.execute(select(w.c.key, w.c.merged_into)).all()
+        key = _resolve(_key(key), {r.key: r.merged_into for r in rows if r.merged_into})
+        row = c.execute(select(w.c.deliverables).where(w.c.key == key)).first()
+        items = _shared(row.deliverables if row else None)
+        item = next((i for i in items if i.get("id") == str(credit["id"])), None)
+        if item is None:
+            raise LookupError("That deliverable isn't on this project any more.")
+        if mine and _credited(item) not in (None, mine):
+            raise PermissionError("Someone else has already been named for this one.")
+        item["owner"] = to
+        if item.get("done"):
+            item["done_by"] = to
+            item["done_at"] = item.get("done_at") or datetime.now(TZ).date().isoformat()
+        item["credited_by"] = user_id
+        c.execute(update(w).where(w.c.key == key).values(deliverables=_dump_shared(items), updated_by=user_id,
+                                                         updated_at=db.utcnow()))
     return next(p for p in board(user_id)["projects"] if p["key"] == key)
 
 

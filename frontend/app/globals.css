@@ -857,6 +857,27 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); }
   padding: 8px 12px; border-radius: 8px; background: var(--brand-green-wash); color: var(--ink); font-size: 13px;
 }
 .wb-sync { white-space: nowrap; }
+/* "Who did this?": GitHub work waiting for a name (Workbench.jsx NeedsName / CreditPick) */
+.wb-needs { margin: 12px 24px 0; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--warm-ink) 35%, var(--rule)); border-radius: 10px; background: var(--raised); }
+.wb-needs header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 8px; font-size: 13px; color: var(--ink-2); }
+.wb-needs header strong { color: var(--ink); font-size: 14px; }
+.wb-needs ul { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; }
+.wb-needs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--rule); }
+.wb-needs-text { display: flex; flex-direction: column; min-width: 0; font-size: 13.5px; color: var(--ink); }
+.wb-needs-text small { color: var(--ink-3); font-size: 12px; overflow-wrap: anywhere; }
+.wb-needs-text small strong { color: var(--ink-2); font-weight: 600; }
+.wb-needs-text a { color: var(--accent); }
+.wb-credit {
+  flex: none; height: 26px; padding: 0 24px 0 10px; border-radius: 999px; font: inherit; font-size: 12px; cursor: pointer; appearance: none;
+  color: var(--ink-2); background-color: transparent; border: 1px solid var(--rule-strong);
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 12px top 11px, right 8px top 11px; background-size: 4px 4px; background-repeat: no-repeat;
+}
+.wb-credit.is-empty { color: var(--warm-ink); border-color: color-mix(in srgb, var(--warm-ink) 50%, var(--rule)); font-weight: 600; }
+.wb-credit.is-set { color: var(--ink); background-color: var(--brand-green-wash); border-color: transparent; }
+.wb-credit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.wb-credit option { color: var(--ink); background: var(--raised); font-weight: 400; }
+.wb-dl-item .wb-credit { margin-top: -2px; height: 24px; }
 @media (max-width: 640px) { .wb-sync { padding: 0 8px; font-size: 12px; } }
 
 /* toolbar */

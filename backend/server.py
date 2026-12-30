@@ -806,8 +806,7 @@ async def workbench_board(request: Request):
 @app.post("/api/workbench/github-sync")
 async def workbench_github_sync(request: Request):
     """Workbench → Sync GitHub: read the team's GitHub repos again, handle commits no webhook delivered (last 7 days,
-    github_sync.import_missed), then work out again who made each of the last 30 days' commits (github_sync.resync).
-    Returns {imported, checked, changed, unread}."""
+    github_sync.import_missed). Who made each commit is picked in the Workbench, not worked out. Returns {imported}."""
     await _tech_user(request)
     import github_repos
     import github_sync
@@ -815,7 +814,7 @@ async def workbench_github_sync(request: Request):
     def run():
         github_repos.repos(force=True)
         got = github_sync.import_missed(every_repo=True, log=lambda m: print(f"GitHub sync: {m}"))
-        return {"imported": got["done"], **github_sync.resync(log=lambda m: print(f"GitHub sync: {m}"))}
+        return {"imported": got["done"]}
 
     return await run_in_threadpool(run)
 
@@ -879,6 +878,8 @@ async def workbench_update(key: str, request: Request):
         return await run_in_threadpool(workbench.update_project, user_id, key, body)
     except LookupError as e:
         raise HTTPException(404, str(e)) from None
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
 

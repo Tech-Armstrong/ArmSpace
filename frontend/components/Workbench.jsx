@@ -129,8 +129,59 @@ export function Status({ status }) {
 }
 
 /* ================================================================== */
+/** Who a deliverable counts for: who ticked it, else whose it is (null: nobody named yet). */
+const creditOf = (i) => (i.done ? i.done_by : i.owner) || null;
+/** A deliverable a GitHub commit ticked, worked on or added. */
+const fromCommit = (i) => (i.commits || []).some((r) => r && r.sha);
+
+/** "Who did this?": the team, then Other. Commits are all made as the team login, so a person picks the name. */
+function CreditPick({ item, people, disabled, onPick, className = "" }) {
+  const value = creditOf(item) || "";
+  return (
+    <select className={`wb-credit${value ? " is-set" : " is-empty"} ${className}`} value={value} disabled={disabled}
+      aria-label={`Who did this: ${item.text}`} title="Who did this?" onChange={(e) => onPick(e.target.value || null)}>
+      <option value="">Who did this?</option>
+      {people.map((p) => <option key={p.id} value={p.id}>{p.name.split(" ")[0]}</option>)}
+    </select>
+  );
+}
+
+/** The GitHub work that has no name yet, across every project: pick who did each. */
+function NeedsName({ projects, people, saving, onPick }) {
+  const rows = projects.flatMap((p) => (p.deliverables || []).filter((i) => fromCommit(i) && !creditOf(i)).map((i) => ({ p, i })));
+  if (!rows.length || !people.length) return null;
+  return (
+    <section className="wb-needs" aria-label="Commits waiting for a name">
+      <header>
+        <strong>Who did this?</strong>
+        <span>{rows.length} GitHub {rows.length === 1 ? "commit is" : "commits are"} waiting for a name. Pick yours so it counts in your progress.</span>
+      </header>
+      <ul>
+        {rows.map(({ p, i }) => {
+          const refs = (i.commits || []).filter((r) => r && r.sha);
+          return (
+            <li key={`${p.key}:${i.id}`}>
+              <span className="wb-needs-text">
+                <span>{i.text}</span>
+                <small>
+                  <strong>{p.name}</strong>
+                  {refs.map((r) => (
+                    <span key={r.sha}> · {r.url ? <a href={r.url} target="_blank" rel="noreferrer noopener">{r.sha}</a> : r.sha}{r.at ? ` · ${fmtDate(r.at, false)}` : ""}</span>
+                  ))}
+                  {i.done ? " · delivered" : i.stage === "progress" ? " · in progress" : ""}
+                </small>
+              </span>
+              <CreditPick item={i} people={people} disabled={saving === p.key} onPick={(to) => onPick(p.key, i.id, to)} />
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export default function Workbench({ onMenu }) {
-  const [data, setData] = useState({ loading: true, error: "", statuses: [], projects: [], team: [], claude: null });
+  const [data, setData] = useState({ loading: true, error: "", statuses: [], projects: [], team: [], claude: null, people: [], own: false });
   const [view, setView] = useState("map");
   const [selected, setSelected] = useState(null); // project key: description and team shown on the map
   const [focus, setFocus] = useState(null); // { key, member }: one person's agenda, deliverables, overdue on a project
@@ -147,7 +198,8 @@ export default function Workbench({ onMenu }) {
       const res = await api.workbench();
       // a save made while this was loading is newer than what came back: keep the page as it is then
       if (Object.keys(latest.current).some((k) => latest.current[k] !== asked[k])) return;
-      setData({ loading: false, error: "", statuses: res.statuses, projects: res.projects, team: res.team || [], claude: res.claude_code });
+      setData({ loading: false, error: "", statuses: res.statuses, projects: res.projects, team: res.team || [], claude: res.claude_code,
+        people: res.credit_options || [], own: Boolean(res.own_view) });
     } catch (e) {
       if (!quiet) setData((d) => ({ ...d, loading: false, error: e.message }));
     }
@@ -197,6 +249,37 @@ export default function Workbench({ onMenu }) {
     }
   }
 
+  // "Who did this?" on one deliverable: to = a team member's id, "other", or null to clear it
+  async function credit(key, id, to) {
+    let before = null;
+    setError("");
+    setSaving(key);
+    setData((d) => {
+      before = d.projects;
+      const name = d.people.find((p) => p.id === to)?.name;
+      return {
+        ...d,
+        projects: d.projects.map((p) => (p.key !== key ? p : {
+          ...p,
+          deliverables: p.deliverables.map((i) => (i.id !== id ? i : {
+            ...i, owner: to, owner_name: name, ...(i.done ? { done_by: to, done_by_name: name } : {}),
+          })),
+        })),
+      };
+    });
+    const turn = (latest.current[key] || 0) + 1;
+    latest.current[key] = turn;
+    try {
+      const updated = await api.updateWorkbenchProject(key, { credit: { id, to } });
+      if (latest.current[key] === turn) setData((d) => ({ ...d, projects: d.projects.map((p) => (p.key === key ? updated : p)) }));
+    } catch (e) {
+      if (before && latest.current[key] === turn) setData((d) => ({ ...d, projects: before }));
+      setError(e.message);
+    } finally {
+      if (latest.current[key] === turn) setSaving("");
+    }
+  }
+
   // rename a project; with merge, it joins the project that already has that name (e.g. the same repo in
   // differently named folders on two computers). A clash without merge is thrown back for the node to ask.
   async function rename(key, name, merge = false) {
@@ -221,7 +304,7 @@ export default function Workbench({ onMenu }) {
     }
   }
 
-  // Sync GitHub: new repos, and each recent commit credited again to whoever made it
+  // Sync GitHub: new repos, and commits no webhook delivered (who made each is picked in "Who did this?")
   const [syncing, setSyncing] = useState(false);
   const [synced, setSynced] = useState("");
   async function syncGithub() {
@@ -231,10 +314,9 @@ export default function Workbench({ onMenu }) {
     try {
       const r = await api.syncGithub();
       await load(true);
-      const parts = [];
-      if (r.imported) parts.push(`${r.imported} new commit${r.imported === 1 ? "" : "s"} added to deliverables`);
-      if (r.changed) parts.push(`${r.changed} commit${r.changed === 1 ? "" : "s"} now credited to the right person`);
-      setSynced(parts.length ? `Synced: ${parts.join("; ")}.` : "Synced: everything was already up to date.");
+      setSynced(r.imported
+        ? `Synced: ${r.imported} new commit${r.imported === 1 ? "" : "s"} added to deliverables. Pick who did each under “Who did this?”.`
+        : "Synced: everything was already up to date.");
     } catch (e) {
       setError(e.message);
     } finally {
@@ -367,6 +449,8 @@ export default function Workbench({ onMenu }) {
         </div>
       )}
 
+      {!person && !archOf && <NeedsName projects={data.projects} people={data.people} saving={saving} onPick={credit} />}
+
       <div className={`wb-body${view === "map" && opened && !person && !archOf ? " has-detail" : ""}`}>
         {archOf ? (
           <Architecture key={archOf.key} project={archOf} onSave={saveArch} onDraft={draftArch} whoName={whoName} />
@@ -374,6 +458,7 @@ export default function Workbench({ onMenu }) {
           <Empty claude={data.claude} />
         ) : person ? (
           <MemberView key={focused.key + person.id} project={focused} member={person} saving={saving === focused.key}
+            people={data.people} own={data.own} onCredit={(id, to) => credit(focused.key, id, to)}
             onChange={(changes) => change(focused.key, { member: person.id, ...changes })}
             onSwitch={(id) => setFocus({ key: focused.key, member: id })} onClose={() => setFocus(null)} />
         ) : view === "map" ? (
@@ -1133,7 +1218,7 @@ const NODES = [
   { key: "done", title: "Completed", empty: "Nothing completed yet. Tick a deliverable to see it here." },
 ];
 
-function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
+function MemberView({ project, member, saving, people, own, onCredit, onChange, onSwitch, onClose }) {
   const inner = useRef(null);
   const hub = useRef(null);
   const nodeRefs = useRef({});
@@ -1212,12 +1297,12 @@ function MemberView({ project, member, saving, onChange, onSwitch, onClose }) {
 
           <div className="wb-deliver">
             <header className="wb-deliver-head">
-              <h3>Deliverables <small className="wb-faint">· whole team</small></h3>
+              <h3>Deliverables <small className="wb-faint">{own ? "· yours, and GitHub work with no name yet" : "· whole team"}</small></h3>
               <span className="wb-panel-count">
                 {deliverables.length ? `${delivered}/${deliverables.length} delivered` : "In priority order"}
               </span>
             </header>
-            <DeliverableList items={deliverables} today={today} disabled={false}
+            <DeliverableList items={deliverables} today={today} disabled={false} people={people} onCredit={onCredit}
               onSave={(items) => onChange({ deliverables: items, seen: deliverables.map((d) => d.id) })} />
           </div>
         </section>
@@ -1261,7 +1346,7 @@ function Commits({ item }) {
   );
 }
 
-function DeliverableList({ items, today, disabled, onSave }) {
+function DeliverableList({ items, today, disabled, people = [], onCredit, onSave }) {
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
   const [stage, setStage] = useState(null); // In progress or Overdue for the one being added
@@ -1335,7 +1420,7 @@ function DeliverableList({ items, today, disabled, onSave }) {
                 ) : (
                   <span className="wb-item-text" onDoubleClick={() => !i.done && setEditing(i.id)}>
                     {i.text}
-                    {i.done && i.done_by_name && (
+                    {i.done && i.done_by_name && !(fromCommit(i) && onCredit && people.length) && (
                       <small className="wb-item-meta">
                         <span className="wb-done-by"><Icon name="check" />Completed by {i.done_by_name}{i.done_at ? ` · ${fmtDate(i.done_at)}` : ""}</span>
                       </small>
@@ -1343,6 +1428,9 @@ function DeliverableList({ items, today, disabled, onSave }) {
                     <CommitNotes item={i} className="is-list" />
                     <Commits item={i} />
                   </span>
+                )}
+                {fromCommit(i) && onCredit && people.length > 0 && (
+                  <CreditPick item={i} people={people} disabled={disabled} onPick={(to) => onCredit(i.id, to)} />
                 )}
                 {!i.done && (
                   <select className={`wb-stage${i.stage ? ` is-set is-${i.stage}` : ""}`} value={i.stage || ""} disabled={disabled}
