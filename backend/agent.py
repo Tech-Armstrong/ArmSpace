@@ -201,17 +201,14 @@ Asking about doubtful items (human in the loop)
   are the items in `work_threads` and `meetings` that carry an `unsure` reason (the reader couldn't tell), plus any
   you doubt yourself (the user's EOD skill lists what is doubtful for their role). An `unsure` item you can settle
   from the rest of the day (e.g. the user's own sent mail shows they did it) is no longer doubtful: decide it.
-  Reply with ONE short message and stop:
-    "Before I send your EOD, I'm not sure about these. Should they go in?
-    1. <what it is, in a few words, e.g. "Mail about the Mehta family's SIP renewal"> – <why unsure, e.g. "you were
-       only in Cc">
-    2. …
-    Reply e.g. "1 yes, 2 no", "all" or "none"."
-  At most 6 items, the most doubtful first; everything you are sure about is decided by you and not listed. Here
-  (in chat, not in the report) you may name the sender or client so the user knows which mail you mean.
-- When they answer, write the report with what they kept (and leave out what they didn't) and call send_eod_report.
-  Do not read the day again and don't ask again about the same items. "none", "skip" or no clear answer for an item
-  means leave it out.
+  Call confirm_eod_items ONCE with them (at most 6, the most doubtful first): each {title: what it is in a few
+  words, like the heading of the email or meeting, e.g. "SIP renewal for the Mehta family"; reason: why unsure, e.g.
+  "you were only in Cc"}. The app shows them as a card where the user ticks the ones to keep; don't also list them
+  in chat. Everything you are sure about is decided by you and not listed. In the title (not in the report) you may
+  name the sender or client so the user knows which mail you mean.
+- Its answer says which to put in and which to leave out: write the report with those kept and call
+  send_eod_report. Do not read the day again and don't ask again about the same items. If the user declined the
+  card, leave all of them out.
 - Don't ask when nothing is doubtful, when the user said not to ask (e.g. "just send it", "don't ask"), for an EOD
   built from EODs already sent (weekly or monthly), or when rewriting after "Add points" or a decline (the user has
   seen the report then; only a NEW doubtful item from their points may be asked about).
@@ -464,7 +461,7 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
     if user_id:
         from db_tools import make_db_tools
         from day_mail import day_mail_tools
-        from eod import TOOL_NAME as EOD_TOOL, eod_tools
+        from eod import PICK_TOOL, TOOL_NAME as EOD_TOOL, eod_tools
         from memory import MEMORY_FILE, build_backend
         from summaries import month_subagent, summary_tools
 
@@ -482,6 +479,9 @@ def build_agent(llm, tools, checkpointer=None, user_id: str | None = None):
         interrupt_on[REQUEST_TOOL] = {"allowed_decisions": ["approve", "reject"], "description": "Send a leave request"}
         # "edit": the user can change the email in the approval card (e.g. table cells) and send their version
         interrupt_on[EOD_TOOL] = {"allowed_decisions": ["approve", "edit", "reject"], "description": "Send the EOD report"}
+        # "Should these go in?": the user ticks the doubtful items in a card (sent back as an edit with `keep`)
+        interrupt_on[PICK_TOOL] = {"allowed_decisions": ["approve", "edit", "reject"],
+                                   "description": "Choose what goes in your EOD"}
     return create_deep_agent(
         model=llm,
         tools=[*tools, *DATETIME_TOOLS, *user_tools],

@@ -358,7 +358,7 @@ function GeneratedReport({ file }) {
   );
 }
 
-/** Files to send with the EOD. They're kept on the server until the email is sent, so they survive "Add points". */
+/** Files to send with the EOD. They're kept on the server until the email is sent, so they survive "Add tasks". */
 function Attachments({ locked, onChange }) {
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -430,7 +430,56 @@ function Attachments({ locked, onChange }) {
   );
 }
 
-function Item({ approval, decision, onDecide, getSession }) {
+/** "Should these go in your EOD?": one tick box per doubtful email or meeting; the ticked ones go in. */
+function PickItems({ approval, decision, onDecide }) {
+  const items = approval.actions?.find((a) => a.kind === "eod_pick")?.arguments?.items || [];
+  const [ticked, setTicked] = useState(() => new Set());
+  const locked = Boolean(decision);
+  const toggle = (n) => setTicked((t) => { const next = new Set(t); next.has(n) ? next.delete(n) : next.add(n); return next; });
+  const kept = decision ? decision.keep || [] : [...ticked];
+  return (
+    <div className="confirm-item">
+      <ul className="pick-list">
+        {items.map((it, n) => (
+          <li key={n}>
+            <label className={`pick-row${kept.includes(n) ? " is-on" : ""}${locked ? " is-locked" : ""}`}>
+              <input type="checkbox" checked={kept.includes(n)} disabled={locked} onChange={() => toggle(n)} />
+              <span className="pick-text">
+                <strong>{it.title}</strong>
+                {it.reason && <small>{it.reason}</small>}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      {decision ? (
+        <p className="confirm-outcome is-ok">
+          <Icon name="check" />
+          <span>{kept.length ? `${kept.length} of ${items.length} going in your EOD` : "None of these will go in your EOD"}</span>
+        </p>
+      ) : (
+        <div className="confirm-bar">
+          <button type="button" className="btn btn-primary" onClick={() => onDecide(true, "", 0, null, null, [...ticked].sort((a, b) => a - b))}>
+            <Icon name="check" />
+            <span>{ticked.size ? `Add ${ticked.size} to EOD` : "Continue without these"}</span>
+          </button>
+          {items.length > 1 && (
+            <button type="button" className="btn btn-quiet" onClick={() => setTicked(ticked.size === items.length ? new Set() : new Set(items.map((_, n) => n)))}>
+              {ticked.size === items.length ? "Untick all" : "Tick all"}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Item({ approval, decision, onDecide, getSession, role }) {
+  if (approval.actions?.some((a) => a.kind === "eod_pick")) return <PickItems approval={approval} decision={decision} onDecide={onDecide} />;
+  return <ApprovalItem approval={approval} decision={decision} onDecide={onDecide} getSession={getSession} role={role} />;
+}
+
+function ApprovalItem({ approval, decision, onDecide, getSession, role }) {
   const [declining, setDeclining] = useState(false);
   const [adding, setAdding] = useState(false);
   const isEod = approval.actions?.some((a) => a.kind === "eod");
@@ -500,12 +549,13 @@ function Item({ approval, decision, onDecide, getSession }) {
                 ? `Approved – sending${fileCount + (generated ? 1 : 0)
                   ? ` with ${fileCount + (generated ? 1 : 0)} attachment${fileCount + (generated ? 1 : 0) > 1 ? "s" : ""}` : ""}`
                 : "Approved"
-              : decision.points ? `Sent back to add ${decision.points} point${decision.points > 1 ? "s" : ""}` : "Declined"}
+              : decision.points ? `Sent back to add ${decision.points} task${decision.points > 1 ? "s" : ""}` : "Declined"}
           </span>
         </p>
       ) : adding ? (
         <AddMore
           startOpen
+          role={role}
           submitLabel="Update EOD"
           onCancel={() => setAdding(false)}
           onSubmit={(points) => onDecide(false, withEdits(buildEodFeedback(points), edited, rows), points.length)}
@@ -533,7 +583,7 @@ function Item({ approval, decision, onDecide, getSession }) {
           {isEod && (
             <button type="button" className="btn btn-quiet" onClick={() => setAdding(true)}>
               <Icon name="plus" />
-              <span>Add points</span>
+              <span>Add tasks</span>
             </button>
           )}
           <button type="button" className="btn btn-quiet" onClick={() => setDeclining(true)}>Decline</button>
@@ -544,7 +594,7 @@ function Item({ approval, decision, onDecide, getSession }) {
 }
 
 /** "Needs your OK" block. Calls onSubmit once every action has a decision. */
-export default function Confirm({ approvals, onSubmit, getSession }) {
+export default function Confirm({ approvals, onSubmit, getSession, role }) {
   const [decisions, setDecisions] = useState({});
   const submitted = useRef(false);
 
@@ -557,14 +607,17 @@ export default function Confirm({ approvals, onSubmit, getSession }) {
   const wide = approvals.some((a) => a.actions?.some((x) => x.kind === "eod" && hasTable(x.arguments?.body)));
   // an EOD: a wider card, the whole report shown at once (the page scrolls, not a box inside it), buttons in reach
   const eod = approvals.some((a) => a.actions?.some((x) => x.kind === "eod"));
+  const pick = approvals.every((a) => a.actions?.some((x) => x.kind === "eod_pick"));
   return (
     <section className={`confirm${submitted.current ? " is-settled" : ""}${wide ? " is-wide" : ""}${eod ? " is-eod" : ""}`}>
       <header className="confirm-head">
         <Icon name="shield" />
-        <span>{approvals.length > 1 ? "These need your OK" : "This needs your OK"}</span>
+        <span>{pick ? "Should these go in your EOD?" : approvals.length > 1 ? "These need your OK" : "This needs your OK"}</span>
       </header>
       <p className="confirm-sub">
-        {approvals.some((a) => a.actions?.some((x) => x.kind === "eod"))
+        {pick
+          ? "I wasn’t sure about these. Tick the ones that were your work today; the rest stay out."
+          : approvals.some((a) => a.actions?.some((x) => x.kind === "eod"))
           ? "Your EOD is ready but not sent. Check it, add anything that’s missing, then approve to send."
           : "Nothing has been sent or changed. Review it, then decide."}
       </p>
@@ -574,11 +627,12 @@ export default function Confirm({ approvals, onSubmit, getSession }) {
           approval={a}
           decision={decisions[i]}
           getSession={getSession}
-          onDecide={(approve, feedback, points = 0, editedBody = null, editedRows = null) =>
+          role={role}
+          onDecide={(approve, feedback, points = 0, editedBody = null, editedRows = null, keep = null) =>
             setDecisions((d) => ({
               ...d,
               [i]: { interrupt_id: a.interrupt_id, index: a.index, approve, feedback, points, edited_body: editedBody,
-                     edited_rows: editedRows },
+                     edited_rows: editedRows, ...(keep ? { keep } : {}) },
             }))
           }
         />

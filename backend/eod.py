@@ -25,6 +25,7 @@ def _emails(value: str) -> list[str]:
 EOD_TO = _emails(os.getenv("EOD_TO", "manju@armstrong-cap.com"))  # always in To, after the reporting manager
 EOD_CC = _emails(os.getenv("EOD_CC", "ranjitha@armstrong-cap.com"))  # always in Cc
 TOOL_NAME = "send_eod_report"
+PICK_TOOL = "confirm_eod_items"  # "Should these go in?": the user ticks the doubtful items to keep, in a card
 
 # ---------- attachments the user adds to their next EOD (in the approval card) ----------
 # Stored on disk per user until the EOD is sent (then removed). Only these files are ever uploaded with the email;
@@ -507,4 +508,44 @@ def eod_tools(user_id: str) -> list:
                         if role == "Back Office" else _research_rows_doc(user_id)
                         if role == "Research & Analytics" else TECH_ROWS_DOC)
             send_eod_report.description = doc[:start].rstrip() + rows_doc
-    return [send_eod_report, save_my_name]
+    return [send_eod_report, save_my_name, pick_tool()]
+
+
+def _pick_items(items) -> list[dict]:
+    """The doubtful items as [{title, reason}], at most 6, empty titles dropped."""
+    out = []
+    for i in items or []:
+        if isinstance(i, dict) and str(i.get("title") or "").strip():
+            out.append({"title": str(i["title"]).strip()[:200], "reason": str(i.get("reason") or "").strip()[:200]})
+    return out[:6]
+
+
+def pick_tool():
+    @tool(PICK_TOOL)
+    def confirm_eod_items(items: list[dict], keep: list[int] | None = None) -> str:
+        """Ask the user which doubtful conversations or meetings go in their EOD. The app shows them as a card with a
+        tick box per item; the user ticks the ones to keep. Call it once, after read_day_emails and before
+        send_eod_report, only when something is genuinely doubtful.
+
+        Args:
+            items: The doubtful items, the most doubtful first, at most 6: {title, reason}. title says what it is in a
+                few words, as the heading of the email or meeting (e.g. "SIP renewal for the Mehta family"), and you
+                may name the sender or client; reason says why you are unsure (e.g. "you were only in Cc").
+            keep: Never set this: the app fills it in with what the user ticked.
+        """
+        listed = _pick_items(items)
+        if not listed:
+            return "Nothing to ask about."
+        chosen = {n for n in keep or [] if isinstance(n, int)}
+        kept = [f"- {i['title']}" for n, i in enumerate(listed) if n in chosen]
+        left = [f"- {i['title']}" for n, i in enumerate(listed) if n not in chosen]
+        return ("The user decided. Put these in the EOD:\n" + ("\n".join(kept) or "- none") +
+                "\nLeave these out:\n" + ("\n".join(left) or "- none") +
+                "\nNow write the report and call send_eod_report. Don't ask about these again.")
+
+    return confirm_eod_items
+
+
+def pick_preview(args: dict) -> list[dict]:
+    """The card for confirm_eod_items: one tick box per doubtful item."""
+    return [{"tool": PICK_TOOL, "kind": "eod_pick", "arguments": {"items": _pick_items(args.get("items"))}}]

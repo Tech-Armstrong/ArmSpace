@@ -23,7 +23,7 @@ export function Welcome({ busy, onPick, onEod }) {
         <span className="eod-card-icon"><Icon name="mail" /></span>
         <span className="starter-text">
           <span className="starter-label">Write today’s EOD</span>
-          <span className="starter-hint">A detailed report from today’s emails and meetings. You review it, add points, then send.</span>
+          <span className="starter-hint">A detailed report from today’s emails and meetings. You review it, add tasks, then send.</span>
         </span>
         <Icon name="arrow" />
       </button>
@@ -101,7 +101,7 @@ export function Ask({ text }) {
   );
 }
 
-export function Reply({ reply, todos, time, busy, onCopy, onAddMore }) {
+export function Reply({ reply, todos, time, busy, onCopy, onAddMore, role }) {
   const html = useMemo(() => markdownToHtml(reply), [reply]);
   const isDraft = useMemo(() => looksLikeDraft(reply), [reply]);
   return (
@@ -127,7 +127,7 @@ export function Reply({ reply, todos, time, busy, onCopy, onAddMore }) {
           <span>Copy</span>
         </button>
       </div>
-      {isDraft && onAddMore && <AddMore busy={busy} onSubmit={onAddMore} />}
+      {isDraft && onAddMore && <AddMore busy={busy} role={role} onSubmit={onAddMore} />}
     </article>
   );
 }

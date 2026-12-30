@@ -466,9 +466,14 @@ function AdminSettings({ me, toast, onChanged }) {
   );
 }
 
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
 function AdminHolidays({ toast, onUploadHolidays }) {
   const [list, setList] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(""); // "" | "reading" | "saving"
+  const [review, setReview] = useState(null); // { file, found }: read but not saved yet, waiting for Confirm
+  const [done, setDone] = useState(null); // what the last confirmed upload saved
+  const [error, setError] = useState("");
   const year = new Date().getFullYear();
   const load = useCallback(() => {
     api.holidays(`${year}-01-01`, `${year + 1}-12-31`).then((d) => setList(d.holidays)).catch(() => setList([]));
@@ -476,12 +481,26 @@ function AdminHolidays({ toast, onUploadHolidays }) {
   useEffect(() => { load(); }, [load]);
   const t = todayIso();
 
-  async function upload(e) {
+  async function pick(e) { // read the file only; nothing is saved until Confirm
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !onUploadHolidays) return;
-    setBusy(true);
-    try { await onUploadHolidays(file); load(); } catch (e2) { toast?.(e2.message); } finally { setBusy(false); }
+    setBusy("reading"); setError(""); setDone(null);
+    try { setReview({ file, found: await onUploadHolidays(file, true) }); }
+    catch (e2) { setError(e2.message); }
+    finally { setBusy(""); }
+  }
+
+  async function confirm() {
+    setBusy("saving"); setError("");
+    try {
+      const res = await onUploadHolidays(review.file);
+      setDone({ name: review.file.name, count: res.count, years: res.years });
+      setReview(null);
+      load();
+      toast?.("Holiday list uploaded successfully");
+    } catch (e2) { setError(e2.message); }
+    finally { setBusy(""); }
   }
 
   return (
@@ -489,11 +508,48 @@ function AdminHolidays({ toast, onUploadHolidays }) {
       <section className="crew-card crew-section">
         <header className="crew-section-head"><h3>Holiday list</h3></header>
         <p className="crew-muted">Upload the year’s holiday list (PDF, Excel or CSV). Holidays aren’t counted as leave days, and EODs skip them.</p>
-        <label className={`btn btn-quiet crew-upload${busy ? " is-busy" : ""}`}>
-          <Icon name="clip" /><span>{busy ? "Reading the file…" : "Upload holiday list"}</span>
-          <input type="file" accept=".pdf,.xlsx,.csv" onChange={upload} disabled={busy || !onUploadHolidays} hidden />
-        </label>
-        {!list ? <Loader /> : list.length === 0 ? <p className="crew-empty">No holidays loaded.</p> : (
+
+        {review ? (
+          <div className="hol-review" role="region" aria-label="Check the holiday list">
+            <div className="hol-review-head">
+              <Icon name="clip" />
+              <div>
+                <strong>{review.file.name}</strong>
+                <span>{plural(review.found.count, "holiday")} found for {review.found.years.join(", ")}</span>
+              </div>
+            </div>
+            <ul className="crew-list hol-review-list">
+              {review.found.holidays.map((h) => (
+                <li key={h.date}>
+                  <span className="crew-list-main">{h.name}</span>
+                  <span className="crew-list-sub">{day(h.date, { day: "numeric", month: "short", year: "numeric", weekday: "short" })}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="crew-muted">Confirming replaces the holidays already saved for {review.found.years.join(", ")}.</p>
+            <div className="hol-review-bar">
+              <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={confirm}>
+                <Icon name="check" /><span>{busy === "saving" ? "Saving…" : "Confirm & upload"}</span>
+              </button>
+              <button type="button" className="btn btn-quiet" disabled={Boolean(busy)} onClick={() => setReview(null)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <label className={`btn btn-quiet crew-upload${busy ? " is-busy" : ""}`}>
+            <Icon name="clip" /><span>{busy === "reading" ? "Reading the file…" : done ? "Upload another list" : "Upload holiday list"}</span>
+            <input type="file" accept=".pdf,.xlsx,.csv" onChange={pick} disabled={Boolean(busy) || !onUploadHolidays} hidden />
+          </label>
+        )}
+        {done && !review && (
+          <p className="hol-done" role="status">
+            <Icon name="check" />
+            <span><strong>File uploaded successfully.</strong> {plural(done.count, "holiday")} saved for {done.years.join(", ")} from {done.name}.</span>
+          </p>
+        )}
+        {error && <p className="hol-error" role="alert">{error}</p>}
+
+        {!review && <h4 className="hol-list-title">Saved holidays</h4>}
+        {review ? null : !list ? <Loader /> : list.length === 0 ? <p className="crew-empty">No holidays loaded.</p> : (
           <ul className="crew-list crew-hol-list">
             {list.map((h) => (
               <li key={h.date} className={h.date < t ? "is-past" : ""}>

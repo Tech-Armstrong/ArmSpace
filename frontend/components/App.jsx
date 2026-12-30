@@ -565,10 +565,9 @@ export default function App() {
       .catch(() => {});
   }
 
-  async function uploadHolidays(file) {
-    const res = await api.uploadHolidays(file); // throws with a readable message
-    loadHolidays();
-    toast(`Loaded ${res.count} holidays for ${res.years.join(", ")}`);
+  async function uploadHolidays(file, check = false) {
+    const res = await api.uploadHolidays(file, check); // throws with a readable message
+    if (!check) loadHolidays(); // saved: the page shows it (Crew → Holidays & reports)
     return res;
   }
 
@@ -761,7 +760,7 @@ export default function App() {
               {items.map((it) => {
                 if (it.kind === "ask") return <Ask key={it.id} text={it.text} />;
                 if (it.kind === "error") return <Notice key={it.id} message={it.message} />;
-                if (it.kind === "confirm") return <Confirm key={it.id} approvals={it.approvals} onSubmit={approve} getSession={() => sessionGetter.current()} />;
+                if (it.kind === "confirm") return <Confirm key={it.id} approvals={it.approvals} onSubmit={approve} role={role} getSession={() => sessionGetter.current()} />;
                 return (
                   <Reply
                     key={it.id}
@@ -770,6 +769,7 @@ export default function App() {
                     time={it.time}
                     busy={busy}
                     onCopy={() => copy(it.reply)}
+                    role={role}
                     onAddMore={it.id === lastReplyId ? addMoreToDraft : undefined}
                   />
                 );

@@ -178,6 +178,7 @@ def run_turn(s: dict, payload) -> dict:
                 "description": r.get("description") or "",
                 # The individual app actions (e.g. GMAIL_SEND_EMAIL + its arguments) for a readable card.
                 "actions": eod.preview(s["user_id"], r.get("args") or {}) if r["name"] == eod.TOOL_NAME
+                else eod.pick_preview(r.get("args") or {}) if r["name"] == eod.PICK_TOOL
                 else crew.preview(s["user_id"], r.get("args") or {}) if r["name"] == crew.REQUEST_TOOL
                 else pending_writes({"name": r["name"], "args": r.get("args") or {}}),
             }
@@ -219,6 +220,7 @@ class Decision(BaseModel):
     feedback: str = ""
     edited_body: str | None = None  # EOD only: the email body as the user edited it in the approval card
     edited_rows: list[dict] | None = None  # EOD only: the Daily Work Report rows as the user edited them (Interns)
+    keep: list[int] | None = None  # "Should these go in?" card: the items the user ticked (0-based)
 
 
 class EodBodyIn(BaseModel):
@@ -1158,8 +1160,9 @@ async def list_holidays(request: Request, start: str, end: str):
 
 
 @app.post("/api/holidays/upload")
-async def upload_holidays(request: Request, file: UploadFile = File(...)):
-    """HR only: read a holiday list (PDF, Excel or CSV), replace those years' holidays, and keep the file."""
+async def upload_holidays(request: Request, file: UploadFile = File(...), check: bool = False):
+    """HR only: read a holiday list (PDF, Excel or CSV), replace those years' holidays, and keep the file.
+    check=true only reads it (nothing saved), so HR can look at what was found and confirm."""
     user_id = current_user(request)
     if not user_id:
         raise HTTPException(401, "Please sign in again.")
@@ -1175,6 +1178,10 @@ async def upload_holidays(request: Request, file: UploadFile = File(...)):
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # unreadable/corrupt file
         raise HTTPException(400, f"Couldn't read that file: {e}") from e
+    found = [{"date": d.isoformat(), "name": n} for d, n in items]
+    if check:  # shown to HR to confirm; the same file is sent again to save it
+        return {"count": len(items), "years": sorted({d.year for d, _ in items}), "file": name, "holidays": found,
+                "saved": False}
 
     company_holidays.FOLDER.mkdir(exist_ok=True)
     stored = company_holidays.FOLDER / f"{datetime.now(TZ):%Y%m%d-%H%M%S} {name}"
@@ -1184,7 +1191,8 @@ async def upload_holidays(request: Request, file: UploadFile = File(...)):
         "count": result["count"],
         "years": result["years"],
         "file": f"holidays/{stored.name}",
-        "holidays": [{"date": d.isoformat(), "name": n} for d, n in items],
+        "holidays": found,
+        "saved": True,
     }
 
 
@@ -1465,7 +1473,11 @@ async def approve(body: ApproveIn, request: Request):
         if d.interrupt_id not in resume:
             raise HTTPException(400, "Unknown approval request.")
         action = (s.get("pending_actions") or {}).get((d.interrupt_id, d.index)) or {}
-        if d.approve and (d.edited_body or d.edited_rows) and action.get("name") == eod.TOOL_NAME:
+        if action.get("name") == eod.PICK_TOOL:  # the ticked items go in (a decline: none of them)
+            keep = [n for n in (d.keep or []) if isinstance(n, int)] if d.approve else []
+            decision = {"type": "edit", "edited_action": {"name": eod.PICK_TOOL,
+                                                          "args": {**action.get("args", {}), "keep": keep}}}
+        elif d.approve and (d.edited_body or d.edited_rows) and action.get("name") == eod.TOOL_NAME:
             # send exactly what the user edited in the card (the summary line and the times are worked out again)
             args = {**action["args"]}
             if d.edited_body:

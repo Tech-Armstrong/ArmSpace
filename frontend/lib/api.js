@@ -161,10 +161,11 @@ export const api = {
     getStrict(`/api/crew/admin/requests?${new URLSearchParams(Object.entries({ start, end, status }).filter(([, v]) => v))}`, 30000),
   crewSaveSettings: (settings) => post("/api/crew/settings", settings, 30000, "PUT"),
   crewReportUrl: (on) => `/api/crew/admin/report.csv${on ? `?on=${on}` : ""}`,
-  uploadHolidays: async (file) => {
+  // check: only read it (nothing saved) -> what was found, for HR to confirm; then the same file again to save
+  uploadHolidays: async (file, check = false) => {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch("/api/holidays/upload", { method: "POST", body: form }).catch(() => null);
+    const res = await fetch(`/api/holidays/upload${check ? "?check=true" : ""}`, { method: "POST", body: form }).catch(() => null);
     if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
