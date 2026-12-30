@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
+import { crewNav, crewPage } from "./Crew";
 import { sectionsFor } from "./Home";
 import { ManagerPicker, managerReady } from "./SignIn";
 import { api } from "@/lib/api";
@@ -99,10 +100,7 @@ export default function Rail({
 
       {mode === "crew" ? (
         <div className="rail-section rail-crew">
-          <p className="rail-note">
-            Your details, leave, holidays and the directory are all on the Crew page: switch views with the
-            buttons at the top. Approved leave is skipped in your EODs automatically.
-          </p>
+          <CrewNav tab={crewTab} info={crewInfo} onOpen={onOpenCrew} />
         </div>
       ) : mode === "workbench" ? (
         <div className="rail-section">
@@ -189,10 +187,10 @@ export default function Rail({
       )}
 
       <div className="rail-foot">
-        <button type="button" className={`rail-me${mode === "crew" && crewTab === "details" ? " is-active" : ""}`}
-          onClick={() => onOpenCrew?.("details")} title="Your details and leave (Crew)">
-          <span className="avatar" aria-hidden="true">
-            {(crewInfo?.name || userId).charAt(0).toUpperCase()}
+        <button type="button" className={`rail-me${mode === "crew" && crewPage(crewTab, crewInfo).group.id === "details" ? " is-active" : ""}`}
+          onClick={() => onOpenCrew?.("personal")} title="Your details (Crew)">
+          <span className={`avatar${crewInfo?.photo ? " has-photo" : ""}`} aria-hidden="true">
+            {crewInfo?.photo ? <img src={api.crewPhotoUrl(userId, crewInfo.photo)} alt="" /> : (crewInfo?.name || userId).charAt(0).toUpperCase()}
             {crewInfo?.pending_for_me > 0 && <i className="rail-me-dot" />}
           </span>
           <span className="rail-who">
@@ -901,5 +899,47 @@ function ConnectedApps({ apps, onConnect }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+/** Crew's sections, with Employee details opening out into its sub-sections. */
+function CrewNav({ tab, info, onOpen }) {
+  const { page, group } = crewPage(tab, info);
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="crew-nav" role="navigation" aria-label="Crew sections">
+      {crewNav(info).map((t) => {
+        const here = t.id === group.id;
+        if (!t.children) {
+          return (
+            <button key={t.id} type="button" className={`crew-nav-btn${here ? " is-active" : ""}`} title={t.label}
+              aria-current={here ? "page" : undefined} onClick={() => onOpen?.(t.id)}>
+              <Icon name={t.icon} /><span>{t.label}</span>
+              {t.id === "team" && info?.pending_for_me > 0 && <span className="crew-badge">{info.pending_for_me}</span>}
+            </button>
+          );
+        }
+        const shown = open;
+        return (
+          <div key={t.id} className="crew-nav-group">
+            <button type="button" className={`crew-nav-btn is-group${here ? " is-within" : ""}`} title={t.label} aria-expanded={shown}
+              onClick={() => (here ? setOpen((o) => !o) : (setOpen(true), onOpen?.(t.children[0].id)))}>
+              <Icon name={t.icon} /><span>{t.label}</span>
+              <span className={`crew-nav-caret${shown ? " is-open" : ""}`}><Icon name="caret" /></span>
+            </button>
+            {shown && (
+              <div className="crew-nav-sub">
+                {t.children.map((c) => (
+                  <button key={c.id} type="button" className={`crew-nav-btn is-sub${c.id === page.id ? " is-active" : ""}`} title={c.label}
+                    aria-current={c.id === page.id ? "page" : undefined} onClick={() => onOpen?.(c.id)}>
+                    <Icon name={c.icon} /><span>{c.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }

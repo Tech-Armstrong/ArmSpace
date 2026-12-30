@@ -199,11 +199,31 @@ def issue_device(user_id: str, remember: bool = True) -> str:
     return token
 
 
+# Every request checks its cookie: remember the answer briefly so each one doesn't wait on the database.
+# (Last-seen is only written every 10 / 60 minutes anyway.) revoke_device forgets it at once.
+_DEVICE_TTL = 30
+_device_memo: dict[str, tuple[float, tuple[str, bool] | None]] = {}
+
+
 def device(token: str | None) -> tuple[str, bool] | None:
     """(user id, remembered) for a device cookie, or None. Kept alive by use: a remembered sign-in lasts a year
     from the last visit, one that isn't 12 hours."""
     if not token:
         return None
+    import time
+
+    key = _hash(token)
+    hit = _device_memo.get(key)
+    if hit and time.monotonic() - hit[0] < _DEVICE_TTL and hit[1]:
+        return hit[1]
+    found = _device(token)
+    if len(_device_memo) > 5000:
+        _device_memo.clear()
+    _device_memo[key] = (time.monotonic(), found)
+    return found
+
+
+def _device(token: str) -> tuple[str, bool] | None:
     with db.engine().begin() as c:
         row = c.execute(select(db.devices).where(db.devices.c.token_hash == _hash(token))).first()
         if not row:
@@ -225,6 +245,7 @@ def device_user(token: str | None) -> str | None:
 
 def revoke_device(token: str | None) -> None:
     if token:
+        _device_memo.pop(_hash(token), None)
         with db.engine().begin() as c:
             c.execute(delete(db.devices).where(db.devices.c.token_hash == _hash(token)))
 
@@ -285,6 +306,24 @@ def get_role(user_id: str) -> str | None:
         return c.execute(select(db.users.c.role).where(db.users.c.id == user_id)).scalar()
 
 
+# Called after a person's role, manager or name changes (crew.py drops its short cache of people and roles).
+on_change: list = []
+
+
+def _changed(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        try:
+            return fn(*a, **k)
+        finally:
+            for f in on_change:
+                f()
+    return run
+
+
+@_changed
 def set_role(user_id: str, role: str) -> None:
     role = valid_role(role)
     if not role:
@@ -319,6 +358,7 @@ def get_manager(user_id: str) -> dict:
             "manager_email": row.manager_email if row.has_manager else None}
 
 
+@_changed
 def set_manager(user_id: str, has_manager: bool | None, manager_email: str | None = None) -> dict:
     has, email = clean_manager(user_id, has_manager, manager_email)
     with db.engine().begin() as c:
@@ -333,6 +373,7 @@ def get_display_name(user_id: str) -> str | None:
         return c.execute(select(db.users.c.display_name).where(db.users.c.id == user_id)).scalar()
 
 
+@_changed
 def set_display_name(user_id: str, name: str) -> str:
     name = " ".join((name or "").split())[:255]
     if not name:

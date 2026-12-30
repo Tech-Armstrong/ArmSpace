@@ -5,6 +5,7 @@ import { buildUpdateRequest } from "./AddMore";
 import Confirm from "./Confirm";
 import Crew from "./Crew";
 import CrewNotices from "./CrewNotices";
+import { clearLive } from "@/lib/useLive";
 import Home from "./Home";
 import Dashboard from "./Dashboard";
 import Workbench from "./Workbench";
@@ -62,6 +63,7 @@ export default function App() {
   // Crew (people): which page is open, the summary for the Home strip and sidebar badges, the CEO's Crew page
   const [crewTab, setCrewTab] = useState("leave");
   const [crewInfo, setCrewInfo] = useState(null);
+  const [crewRev, setCrewRev] = useState(0); // goes up when the live check sees a Crew change: open pages reload
   const [ceoCrew, setCeoCrew] = useState(false);
   const opened = useRef(false); // a workspace has been opened once (the sign-in session goes to the first one)
   const [pendingEod, setPendingEod] = useState(false); // "Write today's EOD" on the dashboard: write it once EOD is open
@@ -220,6 +222,7 @@ export default function App() {
 
   async function switchUser() {
     try { await api.logout(); } catch { /* signed out locally anyway */ }
+    clearLive(); // the pages cached for the last person
     storage.remove("userId");
     storage.remove("role");
     storage.remove("manager");
@@ -637,14 +640,16 @@ export default function App() {
   const workbench = mode === "workbench";
   const crewMode = mode === "crew";
 
-  const notices = sessionId && <CrewNotices userId={userId} onOpen={openCrew} />;
+  const notices = sessionId && (
+    <CrewNotices userId={userId} onOpen={openCrew} onChange={() => { loadCrewInfo(); setCrewRev((r) => r + 1); }} />
+  );
 
   if (role === CEO_ROLE) { // the CEO: their dashboard of the team's updates, and Crew (their reports' leave)
     return (
       <>
         {ceoCrew
           ? <main className="stage stage-crew is-standalone" aria-label="Crew">
-              <Crew tab={crewTab} onTab={setCrewTab} standalone onBack={() => setCeoCrew(false)} onChanged={loadCrewInfo} toast={toast} />
+              <Crew tab={crewTab} onTab={setCrewTab} standalone onBack={() => setCeoCrew(false)} onChanged={loadCrewInfo} toast={toast} rev={crewRev} />
             </main>
           : <Dashboard userId={userId} onSwitchUser={switchUser} onOpenCrew={() => openCrew("leave")} crewWaiting={crewInfo?.pending_for_me || 0} />}
         {notices}
@@ -667,7 +672,7 @@ export default function App() {
       <>
         <Home userId={userId} granola={granola} showTracker={isRM} showWorkbench={isTech} onPick={openMode} onSwitchUser={switchUser}
           onPreviewDashboard={dashPreview ? () => setPreviewing(true) : null} crew={crewInfo} onOpenCrew={openCrew}
-          role={role} onWriteEod={writeEodFromDashboard} />
+          role={role} onWriteEod={writeEodFromDashboard} rev={crewRev} toast={toast} />
         {notices}
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </>
@@ -823,7 +828,7 @@ export default function App() {
 
         {crewMode && (
           <main className="stage stage-crew" aria-label="Crew">
-            <Crew tab={crewTab} onTab={setCrewTab} onMenu={() => setRailOpen(true)} onChanged={loadCrewInfo}
+            <Crew tab={crewTab} onTab={setCrewTab} onMenu={() => setRailOpen(true)} onChanged={loadCrewInfo} rev={crewRev}
               onUploadHolidays={role === "Human Resources" ? uploadHolidays : null} toast={toast} />
           </main>
         )}

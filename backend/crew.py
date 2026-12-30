@@ -11,10 +11,15 @@
   own quota) minus approved days in the leave year; pending days are shown apart and held against the balance.
 - Working days: weekly offs (HR's setting, Saturday and Sunday by default) and company holidays don't count.
 """
+import base64
+import binascii
+import copy
 import csv
 import io
 import json
 import re
+import threading
+import time
 import uuid
 from datetime import date, datetime, timedelta
 
@@ -32,48 +37,99 @@ HR_ROLE = "Human Resources"
 # (key, label, section, kind). kind: text | date | email | phone | select:<a|b|c> | long | secret
 SELF_FIELDS = [
     ("full_name", "Full name", "personal", "text"),
-    ("preferred_name", "Preferred name", "personal", "text"),
     ("date_of_birth", "Date of birth", "personal", "date"),
     ("gender", "Gender", "personal", "select:Female|Male|Other|Prefer not to say"),
     ("blood_group", "Blood group", "personal", "select:A+|A-|B+|B-|AB+|AB-|O+|O-"),
-    ("marital_status", "Marital status", "personal", "select:Single|Married|Other"),
-    ("phone", "Mobile number", "contact", "phone"),
+    ("languages", "Languages known", "personal", "text"),
     ("personal_email", "Personal email", "contact", "email"),
+    ("phone", "Personal phone number", "contact", "phone"),
     ("current_address", "Current address", "contact", "long"),
     ("permanent_address", "Permanent address", "contact", "long"),
+    ("father_name", "Father's name", "family", "text"),
+    ("mother_name", "Mother's name", "family", "text"),
+    ("spouse_name", "Spouse's name", "family", "text"),
+    ("children", "Children (names and ages)", "family", "long"),
+    ("siblings", "Siblings", "family", "long"),
+    ("pan", "PAN", "identity", "secret"),
+    ("aadhaar", "Aadhaar number", "identity", "secret"),
     ("emergency_name", "Contact name", "emergency", "text"),
     ("emergency_relation", "Relationship", "emergency", "text"),
     ("emergency_phone", "Contact number", "emergency", "phone"),
-    ("education_level", "Highest qualification", "education",
-     "select:10th|12th|Diploma|Bachelor's degree|Master's degree|Doctorate|Other"),
-    ("education_degree", "Degree / course", "education", "text"),
-    ("education_institution", "College / university", "education", "text"),
-    ("education_year", "Year of passing", "education", "text"),
-    ("education_score", "Grade / percentage", "education", "text"),
-    ("certifications", "Certifications", "education", "long"),
-    ("insurance_provider", "Insurance provider", "insurance", "text"),
-    ("insurance_policy", "Policy number", "insurance", "text"),
-    ("insurance_sum", "Sum insured", "insurance", "text"),
-    ("insurance_valid_till", "Valid till", "insurance", "date"),
-    ("insurance_nominee", "Nominee", "insurance", "text"),
-    ("insurance_nominee_relation", "Nominee's relationship", "insurance", "text"),
-    ("pan", "PAN", "bank", "secret"),
-    ("aadhaar", "Aadhaar number", "bank", "secret"),
     ("bank_name", "Bank name", "bank", "text"),
     ("bank_account", "Account number", "bank", "secret"),
     ("bank_ifsc", "IFSC code", "bank", "text"),
+    ("ug_degree", "Degree", "ug", "select:B.Com|BBA|BMS|BAF|BA|B.Sc|B.Tech / B.E.|BCA|Other"),
+    ("ug_specialisation", "Specialisation", "ug", "text"),
+    ("ug_college", "College / institute", "ug", "text"),
+    ("ug_university", "University", "ug", "text"),
+    ("ug_mode", "Mode", "ug", "select:Full-time|Part-time|Distance / online"),
+    ("ug_start_year", "Year started", "ug", "text"),
+    ("ug_year", "Year of passing", "ug", "text"),
+    ("ug_score", "Grade (% or CGPA)", "ug", "text"),
+    ("pg_degree", "Degree", "pg", "select:MBA|PGDM|M.Com|MA|M.Sc|M.Tech / M.E.|MCA|Other"),
+    ("pg_specialisation", "Specialisation", "pg", "text"),
+    ("pg_college", "College / institute", "pg", "text"),
+    ("pg_university", "University", "pg", "text"),
+    ("pg_mode", "Mode", "pg", "select:Full-time|Part-time|Distance / online"),
+    ("pg_start_year", "Year started", "pg", "text"),
+    ("pg_year", "Year of passing", "pg", "text"),
+    ("pg_score", "Grade (% or CGPA)", "pg", "text"),
+    ("certifications", "Certifications and professional courses (CA, CFA, NISM, …)", "certs", "long"),
+    ("uan", "UAN (Universal Account Number)", "pf", "text"),
+    ("pf_number", "PF account number", "pf", "text"),
+    ("insurance_policy", "Policy number", "insurance", "text"),
+    ("insurance_provider", "Insurance company", "insurance", "text"),
+    ("insurance_type", "Type of cover", "insurance",
+     "select:Group health|Individual health|Family floater|Term life|Personal accident|Other"),
+    ("insurance_sum", "Sum insured", "insurance", "text"),
+    ("insurance_start", "Cover starts", "insurance", "date"),
+    ("insurance_valid_till", "Valid till", "insurance", "date"),
+    ("insurance_tpa", "TPA / claims helpline", "insurance", "text"),
+    ("insurance_nominee", "Nominee", "insurance", "text"),
+    ("insurance_nominee_relation", "Nominee's relationship", "insurance", "text"),
 ]
 HR_FIELDS = [
     ("employee_id", "Employee ID", "job", "text"),
-    ("designation", "Designation", "job", "text"),
-    ("department", "Department", "job", "text"),
+    ("paygroup", "Paygroup", "job", "text"),
     ("date_of_joining", "Date of joining", "job", "date"),
-    ("work_location", "Work location", "job", "text"),
-    ("employment_type", "Employment type", "job", "select:Full-time|Part-time|Intern|Contract|Consultant"),
+    ("department", "Department", "job", "text"),
+    ("designation", "Designation", "job", "text"),
+    ("work_location", "Location", "job", "text"),
+    ("official_email", "Official email", "official", "email"),
+    ("official_phone", "Official mobile number", "official", "phone"),
+    # leaving: HR's alone, never shown to the person (see public / fields)
+    ("resignation_date", "Resignation date", "exit", "date"),
+    ("exit_reason", "Reason for leaving", "exit", "long"),
+    ("notice_period", "Notice period", "exit", "select:Immediate|15 days|30 days|45 days|60 days|90 days"),
+    ("last_working_date", "Last working day", "exit", "date"),
+    ("exit_interview_date", "Exit interview date", "exit", "date"),
+    ("fnf_date", "Full & final settlement date", "exit", "date"),
 ]
-SECTIONS = [("personal", "Personal"), ("contact", "Contact"), ("emergency", "Emergency contact"),
-            ("education", "Education"), ("insurance", "Insurance"), ("job", "Job"), ("bank", "Bank and ID")]
+SECTIONS = [("job", "Employment"), ("official", "Official contact"),
+            ("personal", "About you"), ("contact", "Contact"), ("family", "Family"), ("identity", "PAN and Aadhaar"),
+            ("emergency", "Emergency contact"), ("bank", "Bank account"),
+            ("ug", "Graduation (UG)"), ("pg", "Post-graduation (PG)"), ("certs", "Certifications"),
+            ("pf", "Provident fund (PF)"), ("insurance", "Insurance"), ("exit", "Separation")]
+YEAR_KEYS = {"ug_start_year", "ug_year", "pg_start_year", "pg_year"}
+# Assets the company has issued someone: a list in their profile, kept by HR (save_profile key "assets")
+ASSET_TYPES = ["Laptop", "Desktop", "Monitor", "Mobile phone", "SIM card", "Tablet", "Headset", "Keyboard / mouse",
+               "ID card", "Access card", "Data card / dongle", "Other"]
+ASSET_CONDITIONS = ["Brand new", "Refurbished"]
+MAX_ASSETS = 40
+# Previous employment: the last few jobs, in the profile (save_profile key "previous_jobs"). Each has an id, for the
+# documents (experience letter...) that will hang off it once there is somewhere to keep files.
+MAX_JOBS = 3
+# Dependents covered by insurance: a list in the profile (save_profile key "dependents"), the person's own to keep
+RELATIONS = ["Spouse", "Son", "Daughter", "Father", "Mother", "Father-in-law", "Mother-in-law", "Other"]
+MAX_DEPENDENTS = 8
+# Learning & development: trainings and courses the person has done (save_profile key "trainings"), their own to keep
+TRAINING_MODES = ["Online", "Offline"]
+TRAINING_FEES = ["Paid", "Free"]
+MAX_TRAININGS = 60
+JOB_KEYS = ("company", "designation", "department", "from", "to", "reason", "ctc",
+            "ref_name", "ref_designation", "ref_email", "ref_phone")
 SELF_KEYS = {k for k, *_ in SELF_FIELDS}
+EXIT_KEYS = {k for k, _, sec, _ in HR_FIELDS if sec == "exit"}
 HR_KEYS = {k for k, *_ in HR_FIELDS}
 FIELD_KIND = {k: kind for k, _, _, kind in SELF_FIELDS + HR_FIELDS}
 DIRECTORY_KEYS = ("designation", "department", "work_location", "date_of_joining")  # what everyone may see
@@ -109,18 +165,79 @@ def parse_date(value) -> date:
 
 
 # ---------- roles ----------
+# ---------- a short-lived cache ----------
+# Every Crew page asks for the settings, the people and "is this person HR" several times over, and each ask is a
+# round trip to the database. They change rarely: keep them a few seconds, and drop them all on any Crew write here
+# (another server process sees a change within the TTL).
+_memo: dict = {}
+_memo_lock = threading.Lock()
+
+
+def _cached(key, ttl: float, fn):
+    now = time.monotonic()
+    with _memo_lock:
+        hit = _memo.get(key)
+    if hit and now - hit[0] < ttl:
+        return copy.deepcopy(hit[1])  # callers may change what they get
+    value = fn()
+    with _memo_lock:
+        _memo[key] = (now, value)
+    return copy.deepcopy(value)
+
+
+def invalidate() -> None:
+    with _memo_lock:
+        _memo.clear()
+
+
+auth.on_change.append(invalidate)
+
+
+def pulse() -> str:
+    """A stamp that changes whenever a leave request is sent, decided or cancelled, or HR posts an announcement or
+    a policy: pages ask for it every few seconds and fetch their notices only when it moves. One small query."""
+    from sqlalchemy import func
+
+    def read():
+        t, s = db.leave_requests, db.crew_settings
+        with db.engine().connect() as c:
+            a = c.execute(select(func.max(t.c.created_at), func.max(t.c.decided_at), func.count())).first()
+            b = c.execute(select(func.max(s.c.updated_at)).where(s.c.key.in_(["announcements", "policies"]))).scalar()
+        return "|".join(str(x or "") for x in (*a, b))
+    return _cached("pulse", 2, read)  # many pages ask at once: one query every 2 s at most
+
+
+def _display(user_id: str) -> str | None:
+    return _cached(("display", user_id), 20, lambda: auth.get_display_name(user_id))
+
+
+def _writes(fn):
+    """For a function that changes Crew data: the cache is dropped once it has committed."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        try:
+            return fn(*a, **k)
+        finally:
+            invalidate()
+    return run
+
+
 def is_hr(user_id: str | None) -> bool:
-    return bool(user_id) and auth.get_role(user_id) == HR_ROLE
+    return bool(user_id) and _cached(("role", user_id), 20, lambda: auth.get_role(user_id)) == HR_ROLE
 
 
 def hr_people() -> list[str]:
-    with db.engine().connect() as c:
-        return [r.id for r in c.execute(select(db.users.c.id).where(db.users.c.role == HR_ROLE).order_by(db.users.c.id))]
+    def read():
+        with db.engine().connect() as c:
+            return [r.id for r in c.execute(select(db.users.c.id).where(db.users.c.role == HR_ROLE).order_by(db.users.c.id))]
+    return _cached("hr", 20, read)
 
 
 def manager_of(user_id: str) -> str | None:
     """The person's reporting manager (the one who gets their EOD), if they have one."""
-    m = auth.get_manager(user_id)
+    m = _cached(("manager", user_id), 20, lambda: auth.get_manager(user_id))
     return m["manager_email"] if m.get("has_manager") and m.get("manager_email") and m["manager_email"] != user_id else None
 
 
@@ -137,9 +254,12 @@ def approvers_for(user_id: str) -> list[str]:
 def reports_of(user_id: str) -> list[str]:
     """People whose reporting manager is this user."""
     u = db.users
-    with db.engine().connect() as c:
-        # "== True", not ".is_(True)": SQL Server has no "IS 1".
-        return [r.id for r in c.execute(select(u.c.id).where(u.c.has_manager == True, u.c.manager_email == user_id))]  # noqa: E712
+
+    def read():
+        with db.engine().connect() as c:
+            # "== True", not ".is_(True)": SQL Server has no "IS 1".
+            return [r.id for r in c.execute(select(u.c.id).where(u.c.has_manager == True, u.c.manager_email == user_id))]  # noqa: E712
+    return _cached(("reports", user_id), 20, read)
 
 
 def can_decide(user_id: str, req: dict, power: bool | None = None) -> bool:
@@ -160,9 +280,13 @@ def waiting_for(user_id: str) -> list[dict]:
 
 # ---------- settings ----------
 def settings() -> dict:
+    return _cached("settings", 30, _read_settings)
+
+
+def _read_settings() -> dict:
     t = db.crew_settings
     with db.engine().connect() as c:
-        rows = {r.key: r.value for r in c.execute(select(t))}
+        rows = {r.key: r.value for r in c.execute(select(t).where(t.c.key.in_(list(DEFAULTS))))}  # not the policy files
     out = {}
     for key, default in DEFAULTS.items():
         try:
@@ -172,10 +296,208 @@ def settings() -> dict:
     return out
 
 
+# ---------- policies: HR uploads them, everyone reads them ----------
+# Kept in crew_settings: "policies" is the list (no file contents), "policy_file:<id>" one file, base64. Who has read
+# a policy is in their own profile ("policies_read": {policy id: date}).
+POLICY_CATEGORIES = ["HR & leave", "Code of conduct", "IT & data security", "Compliance", "Finance & expenses",
+                     "Travel", "Other"]
+POLICY_FILES = {".pdf": ("application/pdf", b"%PDF"),
+                ".docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK\x03\x04"),
+                ".doc": ("application/msword", b"\xd0\xcf\x11\xe0")}
+MAX_POLICY_FILE = 4 * 1024 * 1024
+MAX_POLICIES = 100
+
+
+def _get_setting(c, key: str, default=None):
+    t = db.crew_settings
+    r = c.execute(select(t.c.value).where(t.c.key == key)).first()
+    try:
+        return json.loads(r.value) if r else default
+    except ValueError:
+        return default
+
+
+def _put_setting(c, key: str, value, by: str) -> None:
+    t = db.crew_settings
+    raw = json.dumps(value, ensure_ascii=False)
+    if c.execute(select(t.c.key).where(t.c.key == key)).first():
+        c.execute(update(t).where(t.c.key == key).values(value=raw, updated_at=db.utcnow(), updated_by=by))
+    else:
+        c.execute(t.insert().values(key=key, value=raw, updated_at=db.utcnow(), updated_by=by))
+
+
+def policies(viewer: str) -> dict:
+    """The policies, newest first, with whether the viewer has read each; for HR also how many people have."""
+    with db.engine().connect() as c:
+        items = _get_setting(c, "policies", []) or []
+    mine = (profile(viewer).get("policies_read") or {})
+    hr = is_hr(viewer)
+    everyone = people() if hr else []
+    out = []
+    for p in items:
+        row = {**p, "read_on": mine.get(p["id"])}
+        if hr:
+            readers = [x["name"] for x in everyone if (x["profile"].get("policies_read") or {}).get(p["id"])]
+            row["read_by"], row["readers"] = len(readers), readers
+        out.append(row)
+    return {"policies": out, "categories": POLICY_CATEGORIES, "is_hr": hr, "people": len(everyone) if hr else None}
+
+
+@_writes
+def add_policy(by: str, title: str, category: str, effective: str, note: str, filename: str, data: bytes) -> dict:
+    if not is_hr(by):
+        raise PermissionError("Only HR can add policies.")
+    title = " ".join((title or "").split())[:160]
+    if not title:
+        raise ValueError("Give the policy a title.")
+    if category not in POLICY_CATEGORIES:
+        raise ValueError("Choose the policy's category.")
+    eff = parse_date(effective).isoformat() if (effective or "").strip() else ""
+    name = re.sub(r"[\\/\x00-\x1f]", "", (filename or "").strip())[-160:] or "policy.pdf"
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    if ext not in POLICY_FILES:
+        raise ValueError("Upload the policy as a PDF or a Word file.")
+    mime, magic = POLICY_FILES[ext]
+    if not data:
+        raise ValueError("That file is empty.")
+    if len(data) > MAX_POLICY_FILE:
+        raise ValueError("That file is over 4 MB: save it smaller (a PDF usually is) and upload again.")
+    if not data.startswith(magic):
+        raise ValueError("That file is not what its name says it is.")
+    pid = uuid.uuid4().hex[:12]
+    item = {"id": pid, "title": title, "category": category, "effective": eff, "note": " ".join((note or "").split())[:300],
+            "filename": name, "mime": mime, "size": len(data), "uploaded_at": db.utcnow().isoformat() + "Z", "uploaded_by": by}
+    with db.engine().begin() as c:
+        items = _get_setting(c, "policies", []) or []
+        if len(items) >= MAX_POLICIES:
+            raise ValueError(f"At most {MAX_POLICIES} policies: remove an old one first.")
+        _put_setting(c, f"policy_file:{pid}", {"data": base64.b64encode(data).decode()}, by)
+        _put_setting(c, "policies", [item] + items, by)
+    return item
+
+
+@_writes
+def delete_policy(by: str, pid: str) -> None:
+    if not is_hr(by):
+        raise PermissionError("Only HR can remove policies.")
+    t = db.crew_settings
+    with db.engine().begin() as c:
+        items = _get_setting(c, "policies", []) or []
+        if not any(p["id"] == pid for p in items):
+            raise LookupError("No such policy.")
+        _put_setting(c, "policies", [p for p in items if p["id"] != pid], by)
+        c.execute(t.delete().where(t.c.key == f"policy_file:{pid}"))
+
+
+def policy_file(pid: str) -> tuple[bytes, str, str]:
+    """(bytes, mime, filename) of a policy, for anyone signed in."""
+    with db.engine().connect() as c:
+        items = _get_setting(c, "policies", []) or []
+        p = next((x for x in items if x["id"] == pid), None)
+        f = _get_setting(c, f"policy_file:{pid}") if p else None
+    if not p or not f:
+        raise LookupError("No such policy.")
+    return base64.b64decode(f["data"]), p["mime"], p["filename"]
+
+
+@_writes
+def mark_policy_read(user_id: str, pid: str) -> str:
+    with db.engine().begin() as c:
+        if not any(p["id"] == pid for p in (_get_setting(c, "policies", []) or [])):
+            raise LookupError("No such policy.")
+        db.ensure_user(c, user_id)
+        data = _load(c, user_id)
+        seen = data.get("policies_read") or {}
+        seen.setdefault(pid, today().isoformat())
+        data["policies_read"] = seen
+        _write_profile(c, user_id, data, user_id)
+    return seen[pid]
+
+
+# ---------- announcements: HR posts them, everyone sees them on the dashboard ----------
+# Also in crew_settings: "announcements" is the list, "announcement_file:<id>" an attached picture or PDF (base64).
+ANNOUNCE_FILES = {".pdf": ("application/pdf", b"%PDF"), ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+                  ".jpeg": ("image/jpeg", b"\xff\xd8\xff"), ".png": ("image/png", b"\x89PNG\r\n\x1a\n")}
+MAX_ANNOUNCEMENTS = 200
+
+
+def announcements(viewer: str) -> dict:
+    """What's on: pinned first, then newest; ones past their 'show until' date drop off (HR still sees them)."""
+    hr = is_hr(viewer)
+    with db.engine().connect() as c:
+        items = _get_setting(c, "announcements", []) or []
+    on = today().isoformat()
+    live = [a for a in items if hr or not a.get("until") or a["until"] >= on]
+    for a in live:
+        a["expired"] = bool(a.get("until") and a["until"] < on)
+    live.sort(key=lambda a: a["posted_at"], reverse=True)  # newest first...
+    live.sort(key=lambda a: (not a.get("pinned"), a["expired"]))  # ...within pinned, then current, then ended
+    return {"announcements": live, "is_hr": hr}
+
+
+@_writes
+def post_announcement(by: str, title: str, body: str, until: str = "", pinned: bool = False,
+                      filename: str = "", data: bytes = b"") -> dict:
+    if not is_hr(by):
+        raise PermissionError("Only HR can post announcements.")
+    title = " ".join((title or "").split())[:160]
+    body = (body or "").strip()[:4000]
+    if not title:
+        raise ValueError("Give the announcement a title.")
+    end = parse_date(until).isoformat() if (until or "").strip() else ""
+    if end and end < today().isoformat():
+        raise ValueError("'Show until' is in the past.")
+    aid = uuid.uuid4().hex[:12]
+    item = {"id": aid, "title": title, "body": body, "until": end, "pinned": bool(pinned), "by": by,
+            "by_name": name_of(by, profile(by), _display(by)), "posted_at": db.utcnow().isoformat() + "Z"}
+    if data:
+        name = re.sub(r"[\\/\x00-\x1f]", "", (filename or "").strip())[-160:] or "attachment"
+        ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+        if ext not in ANNOUNCE_FILES:
+            raise ValueError("Attach a picture (JPG, PNG) or a PDF.")
+        mime, magic = ANNOUNCE_FILES[ext]
+        if len(data) > MAX_POLICY_FILE:
+            raise ValueError("That file is over 4 MB.")
+        if not data.startswith(magic):
+            raise ValueError("That file is not what its name says it is.")
+        item.update({"filename": name, "mime": mime, "size": len(data)})
+    with db.engine().begin() as c:
+        items = _get_setting(c, "announcements", []) or []
+        if data:
+            _put_setting(c, f"announcement_file:{aid}", {"data": base64.b64encode(data).decode()}, by)
+        dropped = items[MAX_ANNOUNCEMENTS - 1:]  # the oldest go when the list is full
+        for old in dropped:
+            c.execute(db.crew_settings.delete().where(db.crew_settings.c.key == f"announcement_file:{old['id']}"))
+        _put_setting(c, "announcements", [item] + items[:MAX_ANNOUNCEMENTS - 1], by)
+    return item
+
+
+@_writes
+def delete_announcement(by: str, aid: str) -> None:
+    if not is_hr(by):
+        raise PermissionError("Only HR can remove announcements.")
+    with db.engine().begin() as c:
+        items = _get_setting(c, "announcements", []) or []
+        if not any(a["id"] == aid for a in items):
+            raise LookupError("No such announcement.")
+        _put_setting(c, "announcements", [a for a in items if a["id"] != aid], by)
+        c.execute(db.crew_settings.delete().where(db.crew_settings.c.key == f"announcement_file:{aid}"))
+
+
+def announcement_file(aid: str) -> tuple[bytes, str, str]:
+    with db.engine().connect() as c:
+        a = next((x for x in (_get_setting(c, "announcements", []) or []) if x["id"] == aid), None)
+        f = _get_setting(c, f"announcement_file:{aid}") if a and a.get("filename") else None
+    if not f:
+        raise LookupError("No such file.")
+    return base64.b64decode(f["data"]), a["mime"], a["filename"]
+
+
 def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "leave"
 
 
+@_writes
 def save_settings(user_id: str, new: dict) -> dict:
     """HR: leave types [{id?, name, quota (None = no limit), half_day}], weekly_off [0-6], year_start_month 1-12."""
     clean = {}
@@ -277,8 +599,10 @@ def _load(c, user_id: str) -> dict:
 
 
 def profile(user_id: str) -> dict:
-    with db.engine().connect() as c:
-        return _load(c, user_id)
+    def read():
+        with db.engine().connect() as c:
+            return _load(c, user_id)
+    return _cached(("profile", user_id), 10, read)
 
 
 def _clean_value(key: str, value) -> str | None:
@@ -311,18 +635,241 @@ def _clean_value(key: str, value) -> str | None:
         v = v.upper().replace(" ", "")
         if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", v):
             raise ValueError("IFSC code: 11 characters, like HDFC0001234.")
-    if key == "education_year":
-        if not re.fullmatch(r"(19[5-9]\d|20\d\d)", v):
-            raise ValueError("Year of passing: a year, like 2019.")
+    if key == "uan":
+        v = re.sub(r"\D", "", v)
+        if len(v) != 12:
+            raise ValueError("UAN: 12 digits.")
+    if key == "pf_number":
+        v = v.upper().replace(" ", "")
+        if not re.fullmatch(r"[A-Z0-9/\-]{5,30}", v):
+            raise ValueError("PF account number: letters, digits and /, like MH/BAN/0012345/000/0001234.")
+    if key in YEAR_KEYS and not re.fullmatch(r"(19[5-9]\d|20\d\d)", v):
+        raise ValueError(f"{_label(key)}: a year, like 2019.")
     if key == "bank_account" and not re.fullmatch(r"\d{6,20}", v.replace(" ", "")):
         raise ValueError("Account number: digits only.")
     return v
+
+
+def _clean_assets(items) -> list[dict]:
+    """[{name, type, serial, issued, condition}], checked: a name and a type each, a real date, a known condition."""
+    if not isinstance(items, list) or len(items) > MAX_ASSETS:
+        raise ValueError(f"Assets: at most {MAX_ASSETS}.")
+    out = []
+    for i, a in enumerate(items, 1):
+        a = a if isinstance(a, dict) else {}
+        row = {k: " ".join(str(a.get(k) or "").split())[:120] for k in ("name", "type", "serial", "issued", "condition")}
+        if not any(row.values()):
+            continue  # an empty row the form left behind
+        if not row["name"]:
+            raise ValueError(f"Asset {i}: give it a name, like 'Dell Latitude 5440'.")
+        if row["type"] not in ASSET_TYPES:
+            raise ValueError(f"Asset {i}: choose its type.")
+        if row["condition"] and row["condition"] not in ASSET_CONDITIONS:
+            raise ValueError(f"Asset {i}: condition is brand new or refurbished.")
+        if row["issued"]:
+            try:
+                row["issued"] = parse_date(row["issued"]).isoformat()
+            except ValueError as e:
+                raise ValueError(f"Asset {i}: enter the date of issue.") from e
+        out.append(row)
+    return out
+
+
+def _clean_jobs(items) -> list[dict]:
+    """The previous jobs, newest first: a company each, real dates (to after from), a valid reference email / phone."""
+    if not isinstance(items, list):
+        raise ValueError("Previous employment: a list of jobs.")
+    out = []
+    for a in items:
+        a = a if isinstance(a, dict) else {}
+        row = {k: (str(a.get(k) or "").strip() if k == "reason" else " ".join(str(a.get(k) or "").split()))[:500 if k == "reason" else 160]
+               for k in JOB_KEYS}
+        if not any(row.values()):
+            continue
+        i = len(out) + 1
+        if not row["company"]:
+            raise ValueError(f"Job {i}: enter the company's name.")
+        for k, word in (("from", "start"), ("to", "end")):
+            if row[k]:
+                try:
+                    row[k] = parse_date(row[k]).isoformat()
+                except ValueError as e:
+                    raise ValueError(f"Job {i}: enter the {word} date.") from e
+        if row["from"] and row["to"] and row["to"] < row["from"]:
+            raise ValueError(f"Job {i}: the end date is before the start date.")
+        if row["ref_email"] and not auth.EMAIL_RE.match(row["ref_email"]):
+            raise ValueError(f"Job {i}: the reference's email doesn't look right.")
+        if row["ref_phone"] and not re.fullmatch(r"[+()\-\s\d]{7,20}", row["ref_phone"]):
+            raise ValueError(f"Job {i}: the reference's phone number doesn't look right.")
+        jid = str(a.get("id") or "")
+        row["id"] = jid if re.fullmatch(r"[a-z0-9]{6,16}", jid) else uuid.uuid4().hex[:10]
+        out.append(row)
+    if len(out) > MAX_JOBS:
+        raise ValueError(f"Previous employment: your last {MAX_JOBS} companies.")
+    return sorted(out, key=lambda j: j["from"] or "", reverse=True)
+
+
+def _check_exit_dates(data: dict) -> None:
+    """Separation dates in order: resigned, then last working day, then the full & final settlement."""
+    order = [("resignation_date", "resignation"), ("last_working_date", "last working day"), ("fnf_date", "full & final settlement")]
+    for i, (a, an) in enumerate(order):
+        for b, bn in order[i + 1:]:
+            if data.get(a) and data.get(b) and data[b] < data[a]:
+                raise ValueError(f"The {bn} date is before the {an} date.")
+    if data.get("exit_interview_date") and data.get("resignation_date") and data["exit_interview_date"] < data["resignation_date"]:
+        raise ValueError("The exit interview date is before the resignation date.")
+
+
+def _clean_trainings(items) -> list[dict]:
+    """[{id, name, platform, from, to, mode, fee, amount}], newest first: a name each, real dates in order, an amount
+    (whole rupees) only when it was paid for."""
+    if not isinstance(items, list):
+        raise ValueError("Trainings: a list.")
+    out = []
+    for a in items:
+        a = a if isinstance(a, dict) else {}
+        row = {k: " ".join(str(a.get(k) or "").split())[:160] for k in ("name", "platform", "from", "to", "mode", "fee", "amount")}
+        if not any(row.values()):
+            continue
+        i = len(out) + 1
+        if not row["name"]:
+            raise ValueError(f"Training {i}: enter the training's name.")
+        for k, word in (("from", "start"), ("to", "end")):
+            if row[k]:
+                try:
+                    row[k] = parse_date(row[k]).isoformat()
+                except ValueError as e:
+                    raise ValueError(f"{row['name']}: enter the {word} date.") from e
+        if row["from"] and row["to"] and row["to"] < row["from"]:
+            raise ValueError(f"{row['name']}: the end date is before the start date.")
+        if row["mode"] and row["mode"] not in TRAINING_MODES:
+            raise ValueError(f"{row['name']}: mode is online or offline.")
+        if row["fee"] and row["fee"] not in TRAINING_FEES:
+            raise ValueError(f"{row['name']}: choose paid or free.")
+        if row["fee"] == "Paid":
+            amount = re.sub(r"[₹,\s]|rs\.?|inr", "", row["amount"], flags=re.I)
+            if not re.fullmatch(r"\d{1,9}(\.\d{1,2})?", amount):
+                raise ValueError(f"{row['name']}: enter the amount paid, in rupees.")
+            row["amount"] = amount
+        else:
+            row["amount"] = ""
+        tid = str(a.get("id") or "")
+        row["id"] = tid if re.fullmatch(r"[a-z0-9]{6,16}", tid) else uuid.uuid4().hex[:10]
+        out.append(row)
+    if len(out) > MAX_TRAININGS:
+        raise ValueError(f"Trainings: at most {MAX_TRAININGS}.")
+    return sorted(out, key=lambda t: t["from"] or "", reverse=True)
+
+
+def _clean_dependents(items) -> list[dict]:
+    """[{name, relation, dob, gender}]: a name and a relation each, a real date of birth."""
+    if not isinstance(items, list):
+        raise ValueError("Dependents: a list.")
+    out = []
+    for a in items:
+        a = a if isinstance(a, dict) else {}
+        row = {k: " ".join(str(a.get(k) or "").split())[:120] for k in ("name", "relation", "dob", "gender")}
+        if not any(row.values()):
+            continue
+        i = len(out) + 1
+        if not row["name"]:
+            raise ValueError(f"Dependent {i}: enter their name.")
+        if row["relation"] not in RELATIONS:
+            raise ValueError(f"Dependent {i}: choose how they are related to you.")
+        if row["gender"] and row["gender"] not in ("Female", "Male", "Other"):
+            row["gender"] = ""
+        if row["dob"]:
+            try:
+                row["dob"] = parse_date(row["dob"]).isoformat()
+            except ValueError as e:
+                raise ValueError(f"Dependent {i}: enter their date of birth.") from e
+        out.append(row)
+    if len(out) > MAX_DEPENDENTS:
+        raise ValueError(f"Dependents: at most {MAX_DEPENDENTS}.")
+    return out
+
+
+# ---------- reading an insurance policy (the file is read, never kept) ----------
+POLICY_KEYS = ("insurance_policy", "insurance_provider", "insurance_type", "insurance_sum", "insurance_start",
+               "insurance_valid_till", "insurance_tpa", "insurance_nominee", "insurance_nominee_relation")
+MAX_POLICY = 10 * 1024 * 1024
+POLICY_PROMPT = """You read an Indian insurance policy document (an e-card, policy schedule or certificate) for one
+employee and pull out the details below. Answer with one JSON object and nothing else:
+{"insurance_policy": policy number, "insurance_provider": insurance company, "insurance_type": one of
+"Group health", "Individual health", "Family floater", "Term life", "Personal accident", "Other",
+"insurance_sum": sum insured as written (e.g. "₹5,00,000"), "insurance_start": cover start date YYYY-MM-DD,
+"insurance_valid_till": cover end date YYYY-MM-DD, "insurance_tpa": the TPA's name and/or claims helpline,
+"insurance_nominee": nominee's name, "insurance_nominee_relation": nominee's relationship,
+"dependents": [{"name", "relation": one of "Spouse", "Son", "Daughter", "Father", "Mother", "Father-in-law",
+"Mother-in-law", "Other", "dob": YYYY-MM-DD, "gender": "Female", "Male" or ""}] for each insured person other than
+the employee}
+Use "" (or [] for dependents) for anything the document does not say. Never guess. The employee is: """
+
+
+def read_policy(user_id: str, filename: str, data: bytes) -> dict:
+    """The insurance details found in a policy PDF or picture: {fields: {key: value}, dependents: [...]}. Nothing is
+    saved: the page shows what was found and the person saves it."""
+    name = (filename or "").lower()
+    if not data:
+        raise ValueError("That file is empty.")
+    if len(data) > MAX_POLICY:
+        raise ValueError("That file is over 10 MB.")
+    from langchain_core.messages import HumanMessage
+
+    from agent import default_llm, json_mode, json_object
+
+    who = name_of(user_id, profile(user_id), auth.get_display_name(user_id))
+    if name.endswith(".pdf") and data.startswith(b"%PDF"):
+        from pypdf import PdfReader
+
+        try:
+            text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages[:15]).strip()
+        except Exception as e:  # noqa: BLE001 - a damaged or locked PDF
+            raise ValueError("That PDF could not be read. If it has a password, upload one without it.") from e
+        if len(text) < 40:
+            raise ValueError("That PDF is a scan with no text in it: upload a photo of it (JPG or PNG) instead.")
+        content = POLICY_PROMPT + who + "\n\nThe document:\n" + text[:40000]
+    elif (name.endswith((".jpg", ".jpeg")) and data.startswith(b"\xff\xd8\xff")) or (name.endswith(".png") and data.startswith(b"\x89PNG")):
+        mime = "image/png" if name.endswith(".png") else "image/jpeg"
+        content = [{"type": "text", "text": POLICY_PROMPT + who},
+                   {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}]
+    else:
+        raise ValueError("Upload the policy as a PDF, JPG or PNG.")
+    try:
+        reply = json_mode(default_llm()).invoke([HumanMessage(content=content)])
+        found = json_object(reply.content if isinstance(reply.content, str)
+                            else "".join(b.get("text", "") for b in reply.content if isinstance(b, dict)))
+    except ValueError as e:
+        raise ValueError("Couldn't make sense of that document. Fill the details in by hand.") from e
+    fields_found = {}
+    for k in POLICY_KEYS:
+        try:
+            v = _clean_value(k, found.get(k))
+        except ValueError:
+            v = None  # a date or option it got wrong: leave that one out
+        if v:
+            fields_found[k] = v
+    deps = []
+    for d in found.get("dependents") or []:  # one by one: a person it read badly doesn't lose the rest
+        if isinstance(d, dict) and d.get("relation") not in RELATIONS:
+            d = {**d, "relation": "Other"}
+        try:
+            deps += _clean_dependents([d])
+        except ValueError:
+            d = {**d, "dob": ""} if isinstance(d, dict) else d  # most often a date it misread
+            try:
+                deps += _clean_dependents([d])
+            except ValueError:
+                pass
+    deps = deps[:MAX_DEPENDENTS]
+    return {"fields": fields_found, "dependents": deps}
 
 
 def _label(key: str) -> str:
     return next((label for k, label, *_ in SELF_FIELDS + HR_FIELDS if k == key), key)
 
 
+@_writes
 def save_profile(user_id: str, changes: dict, by: str) -> dict:
     """Save changed fields. The person: their own fields; HR: every field, and leave_quota {type id: days}."""
     hr = is_hr(by)
@@ -344,6 +891,28 @@ def save_profile(user_id: str, changes: dict, by: str) -> dict:
                     quota[_slug(tid)] = int(n) if n.is_integer() else n
                 data["leave_quota"] = quota
                 continue
+            if key == "previous_jobs":
+                data["previous_jobs"] = _clean_jobs(value)
+                if not data["previous_jobs"]:
+                    data.pop("previous_jobs")
+                continue
+            if key == "trainings":
+                data["trainings"] = _clean_trainings(value)
+                if not data["trainings"]:
+                    data.pop("trainings")
+                continue
+            if key == "dependents":
+                data["dependents"] = _clean_dependents(value)
+                if not data["dependents"]:
+                    data.pop("dependents")
+                continue
+            if key == "assets":
+                if not hr:
+                    raise PermissionError("Assets are kept by HR.")
+                data["assets"] = _clean_assets(value)
+                if not data["assets"]:
+                    data.pop("assets")
+                continue
             if key not in allowed:
                 if key in HR_KEYS:
                     raise PermissionError(f"{_label(key)} is kept by HR.")
@@ -353,23 +922,88 @@ def save_profile(user_id: str, changes: dict, by: str) -> dict:
                 data.pop(key, None)
             else:
                 data[key] = v
-        payload = json.dumps(data, ensure_ascii=False)
-        t = db.crew_profiles
-        if c.execute(select(t.c.user_id).where(t.c.user_id == user_id)).first():
-            c.execute(update(t).where(t.c.user_id == user_id).values(data=payload, updated_at=db.utcnow(), updated_by=by))
-        else:
-            c.execute(t.insert().values(user_id=user_id, data=payload, updated_at=db.utcnow(), updated_by=by))
+        _check_exit_dates(data)
+        _write_profile(c, user_id, data, by)
     if data.get("full_name") and "full_name" in (changes or {}):
         auth.set_display_name(user_id, data["full_name"])  # the name on their EODs and emails, too
-    return data
+    return public(data, hr)
+
+
+# ---------- profile photo ----------
+# Kept in the profile itself (key "photo": {mime, data: base64, at: version}), small: the page sends a square of
+# PHOTO_PX. public() takes it out of every profile sent to a page; the picture has its own link.
+MAX_PHOTO = 120_000  # bytes
+PHOTO_TYPES = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n", "image/webp": b"RIFF"}
+
+
+def public(prof: dict, hr: bool = True) -> dict:
+    """A profile as a page gets it: no photo bytes, and the separation fields only for HR."""
+    return {k: v for k, v in prof.items() if k != "photo" and (hr or k not in EXIT_KEYS)}
+
+
+def photo_version(prof: dict) -> int | None:
+    ph = prof.get("photo")
+    return ph.get("at") if isinstance(ph, dict) else None
+
+
+def _write_profile(c, user_id: str, data: dict, by: str) -> None:
+    payload = json.dumps(data, ensure_ascii=False)
+    t = db.crew_profiles
+    if c.execute(select(t.c.user_id).where(t.c.user_id == user_id)).first():
+        c.execute(update(t).where(t.c.user_id == user_id).values(data=payload, updated_at=db.utcnow(), updated_by=by))
+    else:
+        c.execute(t.insert().values(user_id=user_id, data=payload, updated_at=db.utcnow(), updated_by=by))
+
+
+@_writes
+def save_photo(user_id: str, data_url: str, by: str) -> int:
+    """Save a photo sent as a data: URL (the person, or HR for anyone). Returns its version."""
+    if by != user_id and not is_hr(by):
+        raise PermissionError("Only HR can change someone else's photo.")
+    m = re.fullmatch(r"data:(image/[a-z]+);base64,([A-Za-z0-9+/=\s]+)", (data_url or "").strip())
+    if not m or m.group(1) not in PHOTO_TYPES:
+        raise ValueError("Choose a JPEG, PNG or WebP picture.")
+    try:
+        raw = base64.b64decode(m.group(2))
+    except (binascii.Error, ValueError) as e:
+        raise ValueError("That picture could not be read.") from e
+    if not raw.startswith(PHOTO_TYPES[m.group(1)]) or (m.group(1) == "image/webp" and raw[8:12] != b"WEBP"):
+        raise ValueError("That file is not the picture it says it is.")
+    if len(raw) > MAX_PHOTO:
+        raise ValueError("That picture is too large: choose a smaller one.")
+    version = int(db.utcnow().timestamp())
+    with db.engine().begin() as c:
+        db.ensure_user(c, user_id)
+        data = _load(c, user_id)
+        data["photo"] = {"mime": m.group(1), "data": base64.b64encode(raw).decode(), "at": version}
+        _write_profile(c, user_id, data, by)
+    return version
+
+
+@_writes
+def delete_photo(user_id: str, by: str) -> None:
+    if by != user_id and not is_hr(by):
+        raise PermissionError("Only HR can change someone else's photo.")
+    with db.engine().begin() as c:
+        data = _load(c, user_id)
+        if data.pop("photo", None) is not None:
+            _write_profile(c, user_id, data, by)
+
+
+def photo(user_id: str) -> tuple[bytes, str] | None:
+    """(bytes, mime) of someone's photo, or None."""
+    ph = profile(user_id).get("photo")
+    if not isinstance(ph, dict) or ph.get("mime") not in PHOTO_TYPES:
+        return None
+    return base64.b64decode(ph["data"]), ph["mime"]
 
 
 def name_of(user_id: str, prof: dict | None = None, display: str | None = None) -> str:
     prof = prof if prof is not None else {}
+    if prof.get("full_name"):  # the name on the form; an older "preferred name" only when there is none
+        return prof["full_name"]
     if prof.get("preferred_name"):
         return prof["preferred_name"]
-    if prof.get("full_name"):
-        return prof["full_name"]
     if display:
         return display
     local = user_id.split("@")[0].split("+")[-1]
@@ -378,6 +1012,10 @@ def name_of(user_id: str, prof: dict | None = None, display: str | None = None) 
 
 def people() -> list[dict]:
     """Everyone with an ArmSpace account and a role: id, name, role, manager, profile."""
+    return _cached("people", 10, _read_people)
+
+
+def _read_people() -> list[dict]:
     u, p = db.users, db.crew_profiles
     with db.engine().connect() as c:
         rows = c.execute(select(u.c.id, u.c.role, u.c.display_name, u.c.manager_email, u.c.has_manager, p.c.data)
@@ -432,12 +1070,15 @@ def get_request(req_id: str) -> dict | None:
     return _row(r) if r else None
 
 
-def balances(user_id: str, on: date | None = None, conf: dict | None = None, prof: dict | None = None) -> list[dict]:
-    """Per leave type in the leave year containing `on`: quota, used (approved), pending, left (None = no limit)."""
+def balances(user_id: str, on: date | None = None, conf: dict | None = None, prof: dict | None = None,
+             mine: list[dict] | None = None) -> list[dict]:
+    """Per leave type in the leave year containing `on`: quota, used (approved), pending, left (None = no limit).
+    mine: their approved and pending requests in that year, when the caller already has them (balances_of)."""
     conf = conf or settings()
     prof = prof if prof is not None else profile(user_id)
     y0, y1 = leave_year(conf, on or today())
-    mine = requests([user_id], ["approved", "pending"], y0, y1)
+    if mine is None:
+        mine = requests([user_id], ["approved", "pending"], y0, y1)
     out = []
     for t in conf["leave_types"]:
         quota = (prof.get("leave_quota") or {}).get(t["id"], t["quota"])
@@ -446,6 +1087,16 @@ def balances(user_id: str, on: date | None = None, conf: dict | None = None, pro
         out.append({"id": t["id"], "name": t["name"], "quota": quota, "used": used, "pending": pending,
                     "left": None if quota is None else quota - used - pending, "half_day": t["half_day"]})
     return out
+
+
+def balances_of(persons: list[dict], on: date | None = None, conf: dict | None = None) -> dict[str, list[dict]]:
+    """{id: balances} for many people (dicts with id and profile) from one query instead of one each."""
+    conf = conf or settings()
+    y0, y1 = leave_year(conf, on or today())
+    by = {}
+    for r in requests([p["id"] for p in persons], ["approved", "pending"], y0, y1):
+        by.setdefault(r["user_id"], []).append(r)
+    return {p["id"]: balances(p["id"], on, conf, p["profile"], by.get(p["id"], [])) for p in persons}
 
 
 def apply(user_id: str, type_id: str, start, end=None, half_day: str | None = None, reason: str = "") -> dict:
@@ -572,17 +1223,20 @@ def directory(viewer: str) -> list[dict]:
     rows = people()
     for p in rows:
         names[p["id"]] = p["name"]
-    return [{"id": p["id"], "name": p["name"], "role": p["role"],
+    return [{"id": p["id"], "name": p["name"], "role": p["role"], "photo": photo_version(p["profile"]),
              "manager": p["manager"], "manager_name": names.get(p["manager"]) if p["manager"] else None,
              **{k: p["profile"].get(k) for k in DIRECTORY_KEYS},
              "away": bool(out_today.get(p["id"])), "away_half": (out_today.get(p["id"]) or {}).get("half_day")}
             for p in rows]
 
 
-def fields() -> dict:
-    return {"sections": [{"id": s, "label": label} for s, label in SECTIONS],
+def fields(hr: bool = True) -> dict:
+    """The profile's sections and fields for a page; the separation ones only for HR."""
+    return {"sections": [{"id": s, "label": label} for s, label in SECTIONS if hr or s != "exit"],
+            "asset_types": ASSET_TYPES, "asset_conditions": ASSET_CONDITIONS, "relations": RELATIONS,
+            "training_modes": TRAINING_MODES, "training_fees": TRAINING_FEES,
             "fields": [{"key": k, "label": label, "section": sec, "kind": kind, "hr_only": k in HR_KEYS}
-                       for k, label, sec, kind in SELF_FIELDS + HR_FIELDS]}
+                       for k, label, sec, kind in SELF_FIELDS + HR_FIELDS if hr or k not in EXIT_KEYS]}
 
 
 def me(user_id: str) -> dict:
@@ -593,14 +1247,16 @@ def me(user_id: str) -> dict:
     names = {p["id"]: p["name"] for p in people()}
     mine = requests([user_id])
     pending_for_me = waiting_for(user_id)
+    hr = is_hr(user_id)
     return {
-        "user_id": user_id, "name": name_of(user_id, prof, auth.get_display_name(user_id)), "role": auth.get_role(user_id),
-        "profile": prof, **fields(), "settings": conf, "weekdays": WEEKDAYS,
+        "user_id": user_id, "name": name_of(user_id, prof, _display(user_id)), "role": _cached(("role", user_id), 20, lambda: auth.get_role(user_id)),
+        "photo": photo_version(prof),
+        "profile": public(prof, hr), **fields(hr), "settings": conf, "weekdays": WEEKDAYS,
         "balances": balances(user_id, conf=conf, prof=prof), "year": [_iso(d) for d in leave_year(conf, today())],
         "requests": mine, "approvers": approvers, "approver": approvers[0] if approvers else None,
         "approver_name": and_list([names.get(x, x) for x in approvers]) or None,
         "manager": manager, "manager_name": names.get(manager, manager) if manager else None,
-        "is_hr": is_hr(user_id), "is_manager": bool(reports_of(user_id)) or bool(pending_for_me),
+        "is_hr": hr, "is_manager": bool(reports_of(user_id)) or bool(pending_for_me),
         "pending_for_me": len(pending_for_me), "names": names,
     }
 
@@ -609,12 +1265,17 @@ def summary(user_id: str) -> dict:
     """The Home strip and the sidebar badge: leave left, next holiday, out today, requests waiting."""
     conf = settings()
     on = today()
-    bal = balances(user_id, on, conf)
+    own = profile(user_id)
+    mine = requests([user_id], ["approved", "pending"])  # one query for their balances, pending and next leave
+    y0, y1 = leave_year(conf, on)
+    bal = balances(user_id, on, conf, own, [r for r in mine if r["end"] >= y0.isoformat() and r["start"] <= y1.isoformat()])
     nxt = company_holidays.get(on, on + timedelta(days=366))
     out_today = [o for o in who_is_out(on, on, user_id) if o["status"] == "approved"]
     pending_for_me = waiting_for(user_id)
-    mine_pending = requests([user_id], ["pending"])
-    upcoming = [r for r in requests([user_id], ["approved"], on, on + timedelta(days=60)) if r["start"] > on.isoformat()]
+    mine_pending = [r for r in mine if r["status"] == "pending"]
+    soon = (on + timedelta(days=60)).isoformat()
+    upcoming = sorted((r for r in mine if r["status"] == "approved" and on.isoformat() < r["start"] <= soon),
+                      key=lambda r: r["start"], reverse=True)
     return {
         "balances": [{"name": b["name"], "left": b["left"]} for b in bal if b["quota"] is not None],
         "next_holiday": {"date": nxt[0]["date"].isoformat(), "name": nxt[0]["name"]} if nxt else None,
@@ -622,7 +1283,8 @@ def summary(user_id: str) -> dict:
         "on_leave_today": any(o["user_id"] == user_id for o in out_today),
         "pending_for_me": len(pending_for_me), "my_pending": len(mine_pending),
         "is_hr": is_hr(user_id), "is_manager": bool(reports_of(user_id)) or bool(pending_for_me),
-        "name": name_of(user_id, profile(user_id), auth.get_display_name(user_id)),
+        "name": name_of(user_id, own, _display(user_id)),
+        "photo": photo_version(own),
         "next_leave": {"start": upcoming[-1]["start"], "end": upcoming[-1]["end"]} if upcoming else None,
     }
 
@@ -643,15 +1305,18 @@ def team(user_id: str) -> dict:
     with_hr = [r for r in requests(sorted(mine), ["pending"]) if r["id"] not in deciding] if mine else []
     for r in waiting + recent + with_hr:
         r["name"] = names.get(r["user_id"], name_of(r["user_id"]))
+    bal = balances_of(members, conf=conf)
     return {"waiting": sorted(waiting, key=lambda r: r["start"]), "with_hr": sorted(with_hr, key=lambda r: r["start"]),
             "recent": recent[:40], "is_hr": hr,
-            "members": [{"id": p["id"], "name": p["name"], "role": p["role"],
-                         "balances": balances(p["id"], conf=conf, prof=p["profile"])} for p in members]}
+            "members": [{"id": p["id"], "name": p["name"], "role": p["role"], "balances": bal[p["id"]]} for p in members]}
 
 
 def admin_people() -> list[dict]:
     conf = settings()
-    return [{**p, "balances": balances(p["id"], conf=conf, prof=p["profile"])} for p in people()]
+    everyone = people()
+    bal = balances_of(everyone, conf=conf)
+    return [{**p, "profile": public(p["profile"]), "photo": photo_version(p["profile"]), "balances": bal[p["id"]]}
+            for p in everyone]
 
 
 def report_csv(year_of: date | None = None) -> str:
@@ -666,9 +1331,11 @@ def report_csv(year_of: date | None = None) -> str:
         head += [f"{t['name']} quota", f"{t['name']} used", f"{t['name']} pending"]
     w.writerow([f"Leave year {y0:%d %b %Y} to {y1:%d %b %Y}"])
     w.writerow(head)
-    for p in admin_people():
+    everyone = people()
+    bal = balances_of(everyone, on, conf)  # the asked-for year (admin_people's are this year's)
+    for p in everyone:
         row = [p["name"], p["id"], p["profile"].get("employee_id", ""), p["profile"].get("department", ""), p["role"]]
-        for b in balances(p["id"], on, conf, p["profile"]):
+        for b in bal[p["id"]]:
             row += ["no limit" if b["quota"] is None else b["quota"], b["used"], b["pending"]]
         w.writerow(row)
     return out.getvalue()
@@ -815,6 +1482,13 @@ def notices(user_id: str) -> list[dict]:
         verb = "approved" if r["status"] == "approved" else "declined"
         text = f"Your leave ({span_text(r)}) was {verb} by {by}" + (f": “{r['note']}”" if r["note"] else ".")
         out.append({"key": f"done:{r['id']}", "kind": r["status"], "name": by, "text": text, "tab": "leave"})
+    with db.engine().connect() as c:
+        posts = _get_setting(c, "announcements", []) or []
+    week = (db.utcnow() - timedelta(days=7)).isoformat()
+    for a in posts:
+        if a["by"] != user_id and a["posted_at"] >= week and (not a.get("until") or a["until"] >= on.isoformat()):
+            out.append({"key": f"ann:{a['id']}", "kind": "announce", "name": a["by_name"], "text": a["title"],
+                        "tab": "home", "at": a["posted_at"]})
     return out
 
 

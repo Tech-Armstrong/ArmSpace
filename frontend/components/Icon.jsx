@@ -5,7 +5,8 @@ import {
   AirplaneTilt, ArrowClockwise, ArrowLeft, ArrowRight, CalendarDots, Check, Copy, DotsSixVertical, DownloadSimple,
   EnvelopeSimple, Eye, Folder, HouseSimple, List, LockSimple, MagnifyingGlass, MagnifyingGlassPlus, Moon, NotePencil,
   PaperPlaneTilt, Paperclip, PencilSimple, Plus, ShieldCheck, SidebarSimple, SlidersHorizontal, SquaresFour, Sun, Trash,
-  Tray, TreeStructure, UserCircle, UsersThree, X,
+  Tray, TreeStructure, UserCircle, UsersThree, X, IdentificationCard, Buildings, GraduationCap, Laptop, Briefcase, Gift,
+  BookOpen, Scroll, Door, CaretDown, Camera, Megaphone,
 } from "@phosphor-icons/react/ssr";
 
 const ICONS = {
@@ -43,6 +44,18 @@ const ICONS = {
   eye: [Eye, "regular"],
   download: [DownloadSimple, "bold"],
   search: [MagnifyingGlass, "bold"],
+  id: [IdentificationCard, "regular"],
+  buildings: [Buildings, "regular"],
+  graduation: [GraduationCap, "regular"],
+  laptop: [Laptop, "regular"],
+  briefcase: [Briefcase, "regular"],
+  gift: [Gift, "regular"],
+  book: [BookOpen, "regular"],
+  scroll: [Scroll, "regular"],
+  door: [Door, "regular"],
+  caret: [CaretDown, "bold"],
+  camera: [Camera, "regular"],
+  megaphone: [Megaphone, "regular"],
 };
 
 export default function Icon({ name, weight }) {

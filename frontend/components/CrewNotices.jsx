@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./Icon";
 import { initials } from "./Crew";
@@ -12,90 +12,110 @@ function seen(userId) {
 }
 function remember(userId, keys) {
   try {
-    const all = [...seen(userId), ...keys].slice(-400);
+    const all = [...new Set([...seen(userId), ...keys])].slice(-400);
     localStorage.setItem(seenKey(userId), JSON.stringify(all));
   } catch { /* private mode: they may show again next time */ }
 }
 
-const ICON = { away: "plane", asked: "note", wait: "inbox", approved: "check", rejected: "x" };
-const TITLE = { away: "On leave", asked: "Applied for leave", wait: "Needs your approval", approved: "Approved", rejected: "Declined" };
+export const NOTICE_ICON = { away: "plane", asked: "note", wait: "inbox", approved: "check", rejected: "x", announce: "megaphone" };
+export const NOTICE_TITLE = { away: "On leave", asked: "Applied for leave", wait: "Needs your approval", approved: "Approved",
+  rejected: "Declined", announce: "Announcement" };
 
-/** A friendly pop-up when ArmSpace opens: who in your team is on leave, requests waiting for you, and what happened
- * to your own requests. Each note shows once on this device. */
-export default function CrewNotices({ userId, onOpen }) {
-  const [notes, setNotes] = useState([]);
-  const button = useRef(null);
+const EVERY = 5000; // how often an open, visible page asks "anything new?" (one tiny request)
+const SHOW_FOR = { wait: 14000, announce: 12000 }; // how long a notification stays; others 8 s
+const MAX_SHOWN = 4;
+
+/** Live notifications in the top right corner: a leave request waiting for you, your own request decided, someone
+ * in your team away, a new announcement. The page asks the server every few seconds whether anything changed
+ * (/api/crew/pulse) and fetches the notices only when it did. onChange runs then too, so badges and open pages
+ * refresh without a reload. Each notice shows once per device. */
+export default function CrewNotices({ userId, onOpen, onChange }) {
+  const [shown, setShown] = useState([]);
+  const stamp = useRef(null);
+  const timers = useRef(new Map());
+  const changeRef = useRef(onChange);
+  changeRef.current = onChange;
+
+  const dismiss = useCallback((key) => {
+    clearTimeout(timers.current.get(key));
+    timers.current.delete(key);
+    setShown((s) => s.filter((n) => n.key !== key));
+  }, []);
+
+  const fetchNotices = useCallback(async () => {
+    const d = await api.crewNotices().catch(() => null);
+    if (!d) return;
+    const done = seen(userId);
+    const fresh = (d.notices || []).filter((n) => !done.has(n.key));
+    if (!fresh.length) return;
+    remember(userId, fresh.map((n) => n.key)); // shown now: never again
+    setShown((s) => [...fresh.filter((n) => !s.some((x) => x.key === n.key)), ...s].slice(0, MAX_SHOWN + 4));
+    for (const n of fresh) {
+      timers.current.set(n.key, setTimeout(() => dismiss(n.key), SHOW_FOR[n.kind] || 8000));
+    }
+  }, [userId, dismiss]);
 
   useEffect(() => {
     if (!userId) return undefined;
     let live = true;
-    const t = setTimeout(() => { // after the page has settled, so it doesn't fight the first paint
-      api.crewNotices().then((d) => {
-        if (!live) return;
-        const done = seen(userId);
-        setNotes((d.notices || []).filter((n) => !done.has(n.key)));
-      }).catch(() => {});
-    }, 1200);
-    return () => { live = false; clearTimeout(t); };
-  }, [userId]);
+    let busy = false;
+    async function check() {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      try {
+        const r = await api.crewPulse().catch(() => null);
+        if (!live || !r) return;
+        if (stamp.current === null) { stamp.current = r.stamp; return; } // first look: the notices are fetched below
+        if (r.stamp !== stamp.current) {
+          stamp.current = r.stamp;
+          await fetchNotices();
+          changeRef.current?.();
+        }
+      } finally {
+        busy = false;
+      }
+    }
+    const first = setTimeout(() => { fetchNotices(); check(); }, 900); // after the first paint
+    const every = setInterval(check, EVERY);
+    const back = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    const all = timers.current;
+    return () => {
+      live = false;
+      clearTimeout(first);
+      clearInterval(every);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", back);
+      for (const t of all.values()) clearTimeout(t);
+      all.clear();
+    };
+  }, [userId, fetchNotices]);
 
-  useEffect(() => {
-    if (!notes.length) return undefined;
-    button.current?.focus();
-    const onKey = (e) => { if (e.key === "Escape") close(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
-  if (!notes.length) return null;
-
-  function close() {
-    remember(userId, notes.map((n) => n.key));
-    setNotes([]);
-  }
-  function open() {
-    const tab = notes.some((n) => n.kind === "wait") ? "team" : notes[0].tab;
-    close();
-    onOpen?.(tab);
-  }
-
-  const away = notes.filter((n) => n.kind === "away" || n.kind === "asked");
-  const title = away.length && away.length === notes.length
-    ? (away.length === 1 ? "A heads-up about your team" : `${away.length} heads-ups about your team`)
-    : notes.length === 1 ? "A quick heads-up" : `${notes.length} quick heads-ups`;
+  if (!shown.length || typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="crew-notice-overlay" onClick={(e) => e.target === e.currentTarget && close()}>
-      <div className="crew-notice" role="dialog" aria-modal="true" aria-labelledby="crewNoticeTitle">
-        <div className="crew-notice-head">
-          <span className="crew-notice-mark"><Icon name="users" /></span>
-          <div>
-            <p className="crew-notice-kicker">Crew</p>
-            <h2 id="crewNoticeTitle">{title}</h2>
+    <div className="toasts" role="region" aria-label="Notifications" aria-live="polite">
+      {shown.slice(0, MAX_SHOWN).map((n) => (
+        <div key={n.key} className={`toast-card is-${n.kind}`}
+          onMouseEnter={() => clearTimeout(timers.current.get(n.key))}
+          onMouseLeave={() => timers.current.set(n.key, setTimeout(() => dismiss(n.key), 4000))}>
+          {n.kind === "away" || n.kind === "asked" || n.kind === "wait"
+            ? <span className="crew-avatar is-sm">{initials(n.name)}</span>
+            : <span className="toast-icon"><Icon name={NOTICE_ICON[n.kind] || "note"} /></span>}
+          <div className="toast-text">
+            <span className="toast-tag">{NOTICE_TITLE[n.kind] || "Note"}{n.kind === "announce" && n.name ? ` · ${n.name}` : ""}</span>
+            <p>{n.text}</p>
+            {n.tab !== "home" && (
+              <button type="button" className="link toast-go" onClick={() => { dismiss(n.key); onOpen?.(n.tab === "calendar" ? "leave" : n.tab); }}>
+                {n.kind === "wait" ? "Review now" : "Open in Crew"}
+              </button>
+            )}
           </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={close}><Icon name="x" /></button>
+          <button type="button" className="icon-btn toast-x" aria-label="Dismiss" onClick={() => dismiss(n.key)}><Icon name="x" /></button>
         </div>
-        <ul className="crew-notice-list">
-          {notes.slice(0, 6).map((n) => (
-            <li key={n.key} className={`is-${n.kind}`}>
-              {n.kind === "away" || n.kind === "asked" || n.kind === "wait"
-                ? <span className="crew-avatar">{initials(n.name)}</span>
-                : <span className="crew-notice-icon"><Icon name={ICON[n.kind] || "note"} /></span>}
-              <div>
-                <span className="crew-notice-tag"><Icon name={ICON[n.kind] || "note"} />{TITLE[n.kind] || "Note"}</span>
-                <p>{n.text}</p>
-              </div>
-            </li>
-          ))}
-          {notes.length > 6 && <li className="crew-notice-more">and {notes.length - 6} more in Crew</li>}
-        </ul>
-        <div className="crew-notice-foot">
-          <button type="button" className="btn btn-quiet" onClick={open}>
-            {notes.some((n) => n.kind === "wait") ? "Review in Crew" : "Open Crew"}
-          </button>
-          <button type="button" className="btn btn-primary" ref={button} onClick={close}>Got it</button>
-        </div>
-      </div>
+      ))}
+      {shown.length > MAX_SHOWN && <div className="toast-more">+{shown.length - MAX_SHOWN} more</div>}
     </div>,
     document.body,
   );

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Brand, ThemeToggle } from "./Brand";
 import Icon from "./Icon";
+import HubFeed from "./Announcements";
 import { formatDate, istWall } from "@/lib/utils";
 
 /** Every section of ArmSpace, in the order the dashboard and the sidebar switcher show them. */
@@ -28,7 +29,7 @@ const short = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString("en-IN", {
 
 /** The dashboard: every section as a tile with what's going on in it, and today's people news on the side. */
 export default function Home({
-  userId, role, showTracker, showWorkbench, onPick, onSwitchUser, onPreviewDashboard, crew, onOpenCrew, onWriteEod,
+  userId, role, showTracker, showWorkbench, onPick, onSwitchUser, onPreviewDashboard, crew, onOpenCrew, onWriteEod, rev, toast,
 }) {
   const fromCrew = crew?.name && !crew.name.includes("@") ? crew.name : "";
   const name = fromCrew || userId.split("@")[0].split(/[._+-]/)[0];
@@ -86,7 +87,7 @@ export default function Home({
           <p className="hub-news">{news.length ? sentence(news) : "Here’s everything in ArmSpace. Pick up where you left off."}</p>
         </section>
 
-        <div className={`hub-layout${waiting > 0 || crew?.next_holiday ? "" : " is-full"}`}>
+        <div className="hub-layout">
           <section className="hub-sections" aria-label="Sections">
             {sections.map((s) => {
               const t = tiles[s.id];
@@ -111,23 +112,7 @@ export default function Home({
             })}
           </section>
 
-          {(waiting > 0 || crew?.next_holiday) && <aside className="hub-today" aria-label="Today">
-            <h2>Today</h2>
-            {waiting > 0 && (
-              <button type="button" className="hub-card hub-needs" onClick={() => onOpenCrew("team")}>
-                <Icon name="inbox" />
-                <span><strong>{waiting} leave {waiting === 1 ? "request" : "requests"}</strong> waiting for your approval</span>
-                <Icon name="arrow" />
-              </button>
-            )}
-            {crew?.next_holiday && (
-              <div className="hub-card hub-holiday">
-                <span className="crew-date"><b>{new Date(`${crew.next_holiday.date}T12:00:00`).getDate()}</b>
-                  {new Date(`${crew.next_holiday.date}T12:00:00`).toLocaleDateString("en-IN", { month: "short" })}</span>
-                <span><span className="hub-muted">Next holiday</span><strong>{crew.next_holiday.name}</strong></span>
-              </div>
-            )}
-          </aside>}
+          <HubFeed crew={crew} onOpenCrew={onOpenCrew} rev={rev} toast={toast} />
         </div>
 
       </main>

@@ -147,6 +147,11 @@ export const api = {
   crewSummary: () => getStrict("/api/crew/summary", 30000),
   crewNotices: () => getStrict("/api/crew/notices", 30000),
   crewSaveProfile: (changes) => post("/api/crew/me/profile", { changes }, 30000, "PUT"),
+  crewSavePhoto: (data) => post("/api/crew/me/photo", { data }, 30000, "PUT"),
+  crewDeletePhoto: () => post("/api/crew/me/photo", {}, 30000, "DELETE"),
+  crewAdminPhoto: (person, data) => post(`/api/crew/admin/people/${encodeURIComponent(person)}/photo`, { data }, 30000, "PUT"),
+  /** Someone's photo, when they have one (version from /api/crew/me, summary, directory or admin people). */
+  crewPhotoUrl: (person, version) => (version ? `/api/crew/photo/${encodeURIComponent(person)}?v=${version}` : null),
   crewLeaveCount: (start, end, halfDay) =>
     getStrict(`/api/crew/leave/count?start=${start}${end ? `&end=${end}` : ""}${halfDay ? `&half_day=${halfDay}` : ""}`, 20000),
   crewApply: (req) => post("/api/crew/leave", req, 30000),
@@ -181,6 +186,44 @@ export const api = {
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
     return data;
   },
+  // an insurance policy (PDF / picture) read for its details -> { fields: {key: value}, dependents: [...] }; not kept
+  crewReadPolicy: async (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetchWithin("/api/crew/me/policy", { method: "POST", body: form }, 120000).catch(() => null);
+    if (!res) throw new Error("Can't reach the server, or reading took too long. Try again.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
+    return data;
+  },
+  crewPulse: () => getStrict("/api/crew/pulse", 10000),
+  crewAnnouncements: () => getStrict("/api/crew/announcements", 30000),
+  crewPostAnnouncement: async (meta, file) => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(meta)) form.append(k, typeof v === "boolean" ? String(v) : v || "");
+    if (file) form.append("file", file);
+    const res = await fetchWithin("/api/crew/announcements", { method: "POST", body: form }, 120000).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Posting failed (${res.status}).`);
+    return data;
+  },
+  crewDeleteAnnouncement: (id) => post(`/api/crew/announcements/${encodeURIComponent(id)}`, {}, 30000, "DELETE"),
+  crewAnnouncementFileUrl: (id) => `/api/crew/announcements/${encodeURIComponent(id)}/file`,
+  crewPolicies: () => getStrict("/api/crew/policies", 30000),
+  crewAddPolicy: async (file, meta) => {
+    const form = new FormData();
+    form.append("file", file);
+    for (const [k, v] of Object.entries(meta)) form.append(k, v || "");
+    const res = await fetchWithin("/api/crew/policies", { method: "POST", body: form }, 120000).catch(() => null);
+    if (!res) throw new Error("Can't reach the server. Check your connection and try again.");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Upload failed (${res.status}).`);
+    return data;
+  },
+  crewDeletePolicy: (id) => post(`/api/crew/policies/${encodeURIComponent(id)}`, {}, 30000, "DELETE"),
+  crewMarkPolicyRead: (id) => post(`/api/crew/policies/${encodeURIComponent(id)}/read`, {}, 30000),
+  crewPolicyUrl: (id, download = false) => `/api/crew/policies/${encodeURIComponent(id)}/file${download ? "?download=true" : ""}`,
   resetWorkReport: () => post("/api/work-report", {}, 0, "DELETE"),
   // Long turns (an EOD takes minutes) run in the background on the server; we poll until the Turn is ready.
   // Files for the next EOD email: -> { attachments: [{ id, name, size }] }

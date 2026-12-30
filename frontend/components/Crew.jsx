@@ -2,19 +2,43 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
 import Loader from "./Loader";
-import { CrewAdmin, CrewDirectory, MyDetails } from "./CrewPeople";
+import { CrewAdmin, Learning, MyDetails, OrgChart, Policies, Separation } from "./CrewPeople";
 import { api } from "@/lib/api";
 import { todayIso } from "@/lib/utils";
+import { useLive } from "@/lib/useLive";
 
-/** Crew's sections. `show(info)` decides who sees one; info is /api/crew/summary or /api/crew/me. */
-export const CREW_TABS = [
-  { id: "details", label: "My details", icon: "user" },
+/** Crew's sidebar: sections, and Employee details' sub-sections. `show(info)` decides who sees one; info is
+ * /api/crew/summary or /api/crew/me. A sub-section lists the profile sections (crew.py SECTIONS) it shows. */
+export const CREW_NAV = [
+  { id: "details", label: "Employee details", icon: "id", children: [
+    { id: "company", label: "Company details", icon: "buildings", sections: ["job", "official"] },
+    { id: "personal", label: "Personal details", icon: "user", sections: ["personal", "contact", "family", "identity", "emergency", "bank"] },
+    { id: "education", label: "Education", icon: "graduation", sections: ["ug", "pg", "certs"] },
+    { id: "assets", label: "Assets", icon: "laptop", sections: [] },
+    { id: "previous", label: "Previous employment", icon: "briefcase", sections: [] },
+    { id: "benefits", label: "Benefits", icon: "gift", sections: ["pf", "insurance"] },
+  ] },
   { id: "leave", label: "Leave", icon: "plane" },
-  { id: "directory", label: "Directory", icon: "users" },
+  { id: "learning", label: "Learning & development", icon: "book" },
+  { id: "policies", label: "Policies", icon: "scroll" },
+  { id: "hierarchy", label: "Org chart", icon: "flow" },
+  { id: "exit", label: "Exit & separation", icon: "door", show: (i) => i?.is_hr },
   { id: "team", label: "Approvals", icon: "inbox", show: (i) => i?.is_manager || i?.is_hr },
   { id: "admin", label: "Admin", icon: "sliders", show: (i) => i?.is_hr },
 ];
-export const crewTabs = (info) => CREW_TABS.filter((t) => !t.show || t.show(info));
+// older links: "overview" was the Leave view, "details" the whole profile, "directory" its own page
+const ALIASES = { overview: "leave", details: "personal", directory: "hierarchy" };
+export const crewNav = (info) => CREW_NAV.filter((t) => !t.show || t.show(info));
+/** The page a tab id opens, and its section when it is a sub-section: { page, group }. */
+export function crewPage(tab, info) {
+  const id = ALIASES[tab] || tab;
+  for (const t of crewNav(info)) {
+    if (t.id === id) return { page: t.children ? t.children[0] : t, group: t };
+    const child = t.children?.find((c) => c.id === id);
+    if (child) return { page: child, group: t };
+  }
+  return { page: CREW_NAV.find((t) => t.id === "leave"), group: CREW_NAV.find((t) => t.id === "leave") };
+}
 
 // ---------- dates ----------
 const D = (iso) => new Date(`${iso}T12:00:00`);
@@ -44,25 +68,13 @@ export function typeName(me, id) {
 }
 
 /** The Crew space: its own pages in the main area; the sidebar (or, for the CEO, a bar on top) picks the page. */
-export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, onChanged, onUploadHolidays, toast }) {
-  const [me, setMe] = useState(null);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async () => {
-    try {
-      setMe(await api.crewMe());
-      setError("");
-    } catch (e) {
-      setError(e.message);
-    }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, onChanged, onUploadHolidays, toast, rev = 0 }) {
+  const [me, error, load] = useLive("crew:me", api.crewMe, rev);
 
   const changed = useCallback(async () => { await load(); onChanged?.(); }, [load, onChanged]);
-  const tabs = crewTabs(me);
-  // "overview" (older links) is the Leave view now: balances, applying and who's around are all on it
-  const current = tabs.find((t) => t.id === (tab === "overview" ? "leave" : tab)) || tabs[0];
+  const { page, group } = crewPage(tab, me);
   const first = me?.name ? me.name.split(" ")[0] : "";
+  const inDetails = group.id === "details";
 
   return (
     <div className={`crew${standalone ? " is-standalone" : ""}`}>
@@ -79,27 +91,37 @@ export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, o
         )}
         <div className="stage-title">
           <span id="stageTitle">Crew</span>
-          <span className="stage-sub">{current.label}</span>
+          <span className="stage-sub">{inDetails ? `${group.label} · ${page.label}` : page.label}</span>
         </div>
       </header>
 
       <div className="crew-body">
         <div className="crew-top">
           <div className="crew-hello">
-            <h1>{first ? `Hi ${first}` : "Crew"}</h1>
-            <p>Your details, your leave and everyone at Armstrong, on one page.</p>
+            <h1>{page.label}</h1>
+            <p>{BLURB[page.id] || (first ? `Hi ${first}` : "")}</p>
           </div>
-          <nav className="crew-views" aria-label="Crew views">
-            {tabs.map((t) => (
-              <button key={t.id} type="button" className={`crew-view${t.id === current.id ? " is-active" : ""}`}
-                aria-current={t.id === current.id ? "page" : undefined} onClick={() => onTab(t.id)}>
-                <Icon name={t.icon} /><span>{t.label}</span>
-                {t.id === "team" && me?.pending_for_me > 0 && <span className="crew-badge">{me.pending_for_me}</span>}
-              </button>
-            ))}
-          </nav>
+          {standalone && ( // the CEO's Crew has no sidebar: the sections sit in a bar on top
+            <nav className="crew-views" aria-label="Crew sections">
+              {crewNav(me).map((t) => (
+                <button key={t.id} type="button" className={`crew-view${t.id === group.id ? " is-active" : ""}`}
+                  aria-current={t.id === group.id ? "page" : undefined} onClick={() => onTab(t.id)}>
+                  <Icon name={t.icon} /><span>{t.label}</span>
+                  {t.id === "team" && me?.pending_for_me > 0 && <span className="crew-badge">{me.pending_for_me}</span>}
+                </button>
+              ))}
+            </nav>
+          )}
         </div>
-        <div className="crew-inner" key={current.id}>
+        <div className="crew-inner" key={page.id} data-rev={rev}>
+          {standalone && inDetails && (
+            <div className="crew-subtabs" role="tablist" aria-label={group.label}>
+              {group.children.map((c) => (
+                <button key={c.id} type="button" role="tab" aria-selected={c.id === page.id} className={c.id === page.id ? "is-on" : ""}
+                  onClick={() => onTab(c.id)}>{c.label}</button>
+              ))}
+            </div>
+          )}
           {error && !me && (
             <div className="crew-error" role="alert">
               <p>{error}</p>
@@ -107,16 +129,35 @@ export default function Crew({ tab, onTab, standalone = false, onBack, onMenu, o
             </div>
           )}
           {!me && !error && <Loader label="Loading Crew…" />}
-          {me && current.id === "leave" && <LeaveView me={me} onTab={onTab} onChanged={changed} toast={toast} />}
-          {me && current.id === "details" && <MyDetails me={me} onSaved={changed} toast={toast} />}
-          {me && current.id === "directory" && <CrewDirectory me={me} />}
-          {me && current.id === "team" && <Approvals me={me} onChanged={changed} toast={toast} />}
-          {me && current.id === "admin" && <CrewAdmin me={me} onChanged={changed} toast={toast} onUploadHolidays={onUploadHolidays} />}
+          {me && inDetails && <MyDetails me={me} page={page} onSaved={changed} toast={toast} />}
+          {me && page.id === "leave" && <LeaveView me={me} onTab={onTab} onChanged={changed} toast={toast} />}
+          {me && page.id === "hierarchy" && <OrgChart me={me} rev={rev} />}
+          {me && page.id === "learning" && <Learning me={me} onSaved={changed} toast={toast} />}
+          {me && page.id === "exit" && <Separation me={me} onChanged={changed} toast={toast} rev={rev} />}
+          {me && page.id === "team" && <Approvals me={me} onChanged={changed} toast={toast} rev={rev} />}
+          {me && page.id === "admin" && <CrewAdmin me={me} onChanged={changed} toast={toast} onUploadHolidays={onUploadHolidays} rev={rev} />}
+          {me && page.id === "policies" && <Policies toast={toast} rev={rev} />}
         </div>
       </div>
     </div>
   );
 }
+
+const BLURB = {
+  company: "Your job at Armstrong and your official contact details, as HR keeps them.",
+  personal: "About you, your family, how to reach you, and your ID and bank details.",
+  education: "Your graduation, post-graduation and certifications. Leave PG empty if you haven't done one.",
+  assets: "What the company has given you to work with. HR keeps this list.",
+  previous: "Your last three companies before Armstrong, newest first.",
+  benefits: "Your provident fund, insurance and the family members it covers.",
+  leave: "Your balances, applying for leave and who is away.",
+  learning: "Courses, workshops and certifications you have done.",
+  policies: "Company policies, all in one place. Open each one and mark it as read.",
+  hierarchy: "Who reports to whom, and everyone at Armstrong.",
+  exit: "Resignations, notice periods, exit interviews and full & final settlements.",
+  team: "Leave requests waiting for you.",
+  admin: "People, leave policy, holidays and reports.",
+};
 
 // ---------- Leave (what needs you, balances, apply + your requests, a small holiday calendar) ----------
 function LeaveView({ me, onTab, onChanged, toast }) {
@@ -320,13 +361,8 @@ function isoOf(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padSta
 function HolidayCalendar({ me }) {
   const t = todayIso();
   const [month, setMonth] = useState(monthStart(t));
-  const [data, setData] = useState(null);
-  useEffect(() => {
-    let live = true;
-    setData(null);
-    api.crewCalendar(month, monthEnd(month)).then((d) => live && setData(d)).catch(() => live && setData({ holidays: [] }));
-    return () => { live = false; };
-  }, [month]);
+  const [cal] = useLive(`crew:cal:${month}`, () => api.crewCalendar(month, monthEnd(month)).catch(() => ({ holidays: [] })));
+  const data = cal;
 
   const cells = useMemo(() => {
     const lead = (D(month).getDay() + 6) % 7; // Monday first
@@ -375,13 +411,10 @@ function HolidayCalendar({ me }) {
 }
 
 // ---------- Approvals (HR) / My team (managers: notified, don't decide) ----------
-function Approvals({ me, onChanged, toast }) {
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState("");
+function Approvals({ me, onChanged, toast, rev }) {
+  const [data, err, load] = useLive("crew:team", api.crewTeam, rev);
   const [notes, setNotes] = useState({});
   const [busy, setBusy] = useState("");
-  const load = useCallback(() => api.crewTeam().then(setData).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); }, [load]);
 
   async function decide(r, approve) {
     setBusy(r.id);

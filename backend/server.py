@@ -23,6 +23,7 @@ A Turn is {status: "done", reply, todos} or {status: "needs_approval", approvals
 """
 import json
 import os
+import re
 import socket
 import threading
 from contextlib import asynccontextmanager
@@ -44,14 +45,14 @@ if hasattr(time, "tzset"):  # Linux / macOS (Azure App Service); Windows uses th
 from datetime_tools import TZ  # noqa: E402 - India time (IST)
 import netfix  # noqa: E402,F401 - IPv4 first for every outgoing connection (see netfix.py)
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import auth
 import claude_code
@@ -1201,6 +1202,10 @@ class CrewProfileIn(BaseModel):
     changes: dict
 
 
+class CrewPhotoIn(BaseModel):
+    data: str = Field(max_length=1_000_000)  # a data: URL; crew.save_photo checks the picture itself
+
+
 class LeaveRequestIn(BaseModel):
     type: str
     start: str
@@ -1258,6 +1263,13 @@ async def crew_summary(request: Request):
     return await _crew_call(crew.summary, _crew_user(request))
 
 
+@app.get("/api/crew/pulse")
+async def crew_pulse(request: Request):
+    """Cheap "has anything changed?" for the live notifications (see crew.pulse)."""
+    _crew_user(request)
+    return {"stamp": await run_in_threadpool(crew.pulse)}
+
+
 @app.get("/api/crew/notices")
 async def crew_notices(request: Request):
     """Pop-up notes at sign-in: team members on leave (managers), requests waiting, decisions on my requests."""
@@ -1268,6 +1280,119 @@ async def crew_notices(request: Request):
 async def crew_save_profile(body: CrewProfileIn, request: Request):
     user_id = _crew_user(request)
     return {"profile": await _crew_call(crew.save_profile, user_id, body.changes, user_id)}
+
+
+@app.put("/api/crew/me/photo")
+async def crew_save_photo(body: CrewPhotoIn, request: Request):
+    user_id = _crew_user(request)
+    return {"photo": await _crew_call(crew.save_photo, user_id, body.data, user_id)}
+
+
+@app.delete("/api/crew/me/photo")
+async def crew_delete_photo(request: Request):
+    user_id = _crew_user(request)
+    await _crew_call(crew.delete_photo, user_id, user_id)
+    return {"photo": None}
+
+
+# ---------- Crew announcements: HR posts, everyone sees them on the dashboard ----------
+@app.get("/api/crew/announcements")
+async def crew_announcements(request: Request):
+    return await _crew_call(crew.announcements, _crew_user(request))
+
+
+@app.post("/api/crew/announcements")
+async def crew_post_announcement(request: Request, title: str = Form(""), body: str = Form(""), until: str = Form(""),
+                                 pinned: bool = Form(False), file: UploadFile | None = File(None)):
+    user_id = await _crew_hr(request)
+    data = await file.read(crew.MAX_POLICY_FILE + 1) if file is not None else b""
+    return await _crew_call(crew.post_announcement, user_id, title, body, until, pinned,
+                            (file.filename or "") if file is not None else "", data)
+
+
+@app.delete("/api/crew/announcements/{aid}")
+async def crew_delete_announcement(aid: str, request: Request):
+    user_id = await _crew_hr(request)
+    await _crew_call(crew.delete_announcement, user_id, aid)
+    return {"ok": True}
+
+
+@app.get("/api/crew/announcements/{aid}/file")
+async def crew_announcement_file(aid: str, request: Request):
+    _crew_user(request)
+    data, mime, name = await _crew_call(crew.announcement_file, aid)
+    safe = re.sub(r'[^A-Za-z0-9._ -]', "_", name) or "attachment"
+    return Response(content=data, media_type=mime, headers={
+        "Content-Disposition": f'inline; filename="{safe}"; filename*=UTF-8\'\'{quote(name)}',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+
+
+# ---------- Crew policies: HR uploads, everyone reads (and says they have) ----------
+@app.get("/api/crew/policies")
+async def crew_policies(request: Request):
+    return await _crew_call(crew.policies, _crew_user(request))
+
+
+@app.post("/api/crew/policies")
+async def crew_add_policy(request: Request, file: UploadFile = File(...), title: str = Form(""), category: str = Form(""),
+                          effective: str = Form(""), note: str = Form("")):
+    user_id = await _crew_hr(request)
+    data = await file.read(crew.MAX_POLICY_FILE + 1)
+    return await _crew_call(crew.add_policy, user_id, title, category, effective, note, file.filename or "", data)
+
+
+@app.delete("/api/crew/policies/{pid}")
+async def crew_delete_policy(pid: str, request: Request):
+    user_id = await _crew_hr(request)
+    await _crew_call(crew.delete_policy, user_id, pid)
+    return {"ok": True}
+
+
+@app.post("/api/crew/policies/{pid}/read")
+async def crew_read_policy_mark(pid: str, request: Request):
+    return {"read_on": await _crew_call(crew.mark_policy_read, _crew_user(request), pid)}
+
+
+@app.get("/api/crew/policies/{pid}/file")
+async def crew_policy_file(pid: str, request: Request, download: bool = False):
+    """The policy itself: a PDF opens in the browser, a Word file downloads."""
+    _crew_user(request)
+    data, mime, name = await _crew_call(crew.policy_file, pid)
+    inline = mime == "application/pdf" and not download
+    safe = re.sub(r'[^A-Za-z0-9._ -]', "_", name) or "policy"
+    return Response(content=data, media_type=mime, headers={
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe}"; filename*=UTF-8\'\'{quote(name)}',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/crew/me/policy")
+async def crew_read_policy(request: Request, file: UploadFile = File(...)):
+    """Read an insurance policy (PDF or picture) and return the details found in it, to confirm and save. The file
+    itself is not kept."""
+    user_id = _crew_user(request)
+    data = await file.read(crew.MAX_POLICY + 1)
+    return await _crew_call(crew.read_policy, user_id, file.filename or "", data)
+
+
+@app.put("/api/crew/admin/people/{person:path}/photo")
+async def crew_admin_photo(person: str, body: CrewPhotoIn, request: Request):
+    user_id = await _crew_hr(request)
+    target = auth.normalize_email(person)
+    if not target:
+        raise HTTPException(400, "Unknown person.")
+    return {"photo": await _crew_call(crew.save_photo, target, body.data, user_id)}
+
+
+@app.get("/api/crew/photo/{person:path}")
+async def crew_photo(person: str, request: Request):
+    """Someone's profile photo, for anyone signed in (the directory shows it). ?v= is its version: cached long."""
+    _crew_user(request)
+    found = await _crew_call(crew.photo, auth.normalize_email(person) or person)
+    if not found:
+        raise HTTPException(404, "No photo.")
+    data, mime = found
+    return Response(content=data, media_type=mime,
+                    headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/crew/leave/count")
